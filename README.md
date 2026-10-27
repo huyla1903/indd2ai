@@ -10,7 +10,7 @@ An Illustrator ExtendScript that converts an InDesign file (`.indd`/`.indt`) int
 ## Usage
 
 1. Open Illustrator (InDesign must be installed; the script launches it if needed).
-2. **File > Scripts > Other Script...** and choose `indd2ai_v5.jsx`.
+2. **File > Scripts > Other Script...** and choose `indd2ai_v8.jsx`.
 3. Pick the InDesign file and the pages to convert.
 
 ## How it works
@@ -27,4 +27,7 @@ An Illustrator ExtendScript that converts an InDesign file (`.indd`/`.indt`) int
 | `archived/indd_to_ai_v2.jsx` | Linked files kept as links; artboards in one row. |
 | `archived/indd_to_ai_v3.jsx` | Artboards in a grid. |
 | `archived/indd_to_ai_v4.jsx` | Pages of a different size/orientation than page 1 are no longer offset. |
-| `indd2ai_v5.jsx` | Page selection (all pages or a list/range). **Current.** |
+| `archived/indd2ai_v5.jsx` | Page selection (all pages or a list/range). |
+| `archived/indd2ai_v6.jsx` | Correct stacking order (items read front -> back from `allPageItems`); ASCII-safe paths to InDesign. |
+| `archived/indd2ai_v7.jsx` | Page-size clipping masks that hide nothing are released; masks that crop something are kept. |
+| `indd2ai_v8.jsx` | Empty layers are removed from the result. **Current.** |

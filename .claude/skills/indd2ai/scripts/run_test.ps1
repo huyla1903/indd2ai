@@ -1,0 +1,62 @@
+# Run the current converter end-to-end in Illustrator without dialogs.
+# Builds a harness copy of the script (fixed input file, page list, output path,
+# alert() -> log file), runs it via COM, then exports every artboard as PNG and
+# logs the layers and remaining clip groups of the result.
+#
+#   .\run_test.ps1 -Indd "C:\path\file.indd" -OutDir "C:\scratch"
+#   .\run_test.ps1 -Indd ... -OutDir ... -Pages "[1,3]"   # absolute 1-based pages
+#
+# Never writes next to the .indd, so the user's own .ai is not overwritten.
+param(
+    [Parameter(Mandatory = $true)][string]$Indd,
+    [Parameter(Mandatory = $true)][string]$OutDir,
+    [string]$Script,
+    [string]$Pages = "null"
+)
+$ErrorActionPreference = "Stop"
+$repo = Resolve-Path "$PSScriptRoot\..\..\..\.."
+if (-not $Script) {
+    $Script = Get-ChildItem "$repo\indd2ai_v*.jsx" |
+        Sort-Object { [int]($_.BaseName -replace '\D', '') } | Select-Object -Last 1 -ExpandProperty FullName
+}
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+$od = (Resolve-Path $OutDir).Path.Replace('\', '/')
+$in = (Resolve-Path $Indd).Path.Replace('\', '/')
+$base = [IO.Path]::GetFileNameWithoutExtension($Indd)
+$log = "$od/harness_log.txt"
+Remove-Item $log -ErrorAction SilentlyContinue
+
+$h = Get-Content -Raw -Encoding UTF8 $Script
+$h = $h.Replace('File.openDialog("Select an InDesign file", "InDesign:*.indd;*.indt")', "new File(`"$in`")")
+$h = $h.Replace('var pageList = askPages(indd);', "var pageList = $Pages;")
+$h = $h.Replace("    try {`n        if (!pageInfo.length", "    out = new File(`"$od/${base}_test.ai`");`n    try {`n        if (!pageInfo.length")
+$h = $h.Replace("        target.saveAs(out, saveOpts);", @"
+        target.saveAs(out, saveOpts);
+        var ln = [];
+        for (var c = 0; c < target.layers.length; c++) ln.push(target.layers[c].name + " (" + target.layers[c].pageItems.length + " items)");
+        alert("TEST layers: " + ln.join("; "));
+        var gi = target.groupItems, nClip = 0, sizes = {};
+        for (var c2 = 0; c2 < gi.length; c2++) if (gi[c2].clipped) {
+            nClip++; var gb = gi[c2].geometricBounds;
+            var sz = Math.round(gb[2] - gb[0]) + "x" + Math.round(gb[1] - gb[3]); sizes[sz] = (sizes[sz] || 0) + 1;
+        }
+        var sl = []; for (var z in sizes) sl.push(z + ":" + sizes[z]);
+        alert("TEST clip groups left: " + nClip + "  sizes " + sl.join(", "));
+        for (var e = 0; e < target.artboards.length; e++) {
+            target.artboards.setActiveArtboardIndex(e);
+            var po = new ExportOptionsPNG24(); po.artBoardClipping = true; po.horizontalScale = 50; po.verticalScale = 50;
+            target.exportFile(new File("$od/page" + (e + 1) + ".png"), ExportType.PNG24, po);
+        }
+"@)
+$h = "var alert = function (m) { var f = new File(`"$log`"); f.encoding = 'UTF-8'; f.open('a'); f.writeln(m); f.close(); };`n" + $h
+if ($h -match 'openDialog' -or $h -match 'askPages\(indd\)' -or $h -notmatch '_test\.ai' -or $h -notmatch 'TEST layers') {
+    throw "Harness replacements failed - the script's structure changed; update run_test.ps1."
+}
+$harness = "$od/harness.jsx"
+[IO.File]::WriteAllText($harness, $h, (New-Object Text.UTF8Encoding $true))
+
+$ai = New-Object -ComObject Illustrator.Application
+$ai.DoJavaScriptFile($harness.Replace('/', '\')) | Out-Null
+"Script: $Script"
+if (Test-Path $log) { Get-Content $log -Encoding UTF8 } else { "No log written - the script failed before its first alert." }
+Get-ChildItem "$od/page*.png" | Select-Object -ExpandProperty FullName
