@@ -1,0 +1,25 @@
+# Test files and output (client artwork)
+*.indd
+*.idml
+*.pdf
+*.ai
+*.psd
+*_pages/
+*_frames/
+
+# BridgeTalk temp files, if a run leaves them next to the script
+*.manifest.txt
+*.done
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

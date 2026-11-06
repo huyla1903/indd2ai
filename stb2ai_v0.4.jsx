@@ -1,6 +1,6 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      3.0.0
+@version      0.4.0
 @author       La Gia Huy
 @since        2026-11-05
 @updated      2026-11-05
@@ -14,24 +14,27 @@
               the long edge stays within 1920); larger frames keep their size.
               Everything outside the frames (timings, captions, page
               header) is left out; objects that stick out of a frame are kept
-              whole, as in indd2ai. Saves next to the source:
+              whole, as in indd2ai. Saves next to the source (either or both):
                 <name>_frames.ai   all frames, laid out like the storyboard
                 <name>_frames/     one .ai per frame, named after its timing
               .indd input keeps the InDesign layers and linked files (same
-              export as indd2ai_v8). Keep the linked files next to the .indd
+              export as indd2ai). Keep the linked files next to the .indd
               or in its Links folder: missing links are exported as InDesign's
               low-res previews and listed at the end.
-@changelog    1.0.0  First version.
-              2.0.0  Missing InDesign links are listed at the end: InDesign
+@changelog    Pre-release: versions are 0.N (0.1-0.3 were numbered 1.0.0-3.0.0).
+              0.1.0  First version.
+              0.2.0  Missing InDesign links are listed at the end: InDesign
                      exports their low-res previews (a logo came out as a white
                      box). Frames are never scaled down: a short edge of 1080 or
                      more keeps its size.
-              3.0.0  Linked .ai/.pdf files are cropped like in InDesign (the
+              0.3.0  Linked .ai/.pdf files are cropped like in InDesign (the
                      logo was too small and squashed). Linked images with a
                      clipping path or hidden PSD layers (Object Layer Options)
                      are rendered by InDesign instead of placed as links (a
                      cut-out photo showed its background). Images are exported
                      without downsampling.
+              0.4.0  Renamed from storyboard2ai to stb2ai. Output choice: one .ai
+                     with all frames as artboards and/or one .ai per frame.
 */
 #target illustrator
 
@@ -53,8 +56,10 @@
     var isPdf = /\.pdf$/i.test(src.name);
     var pdfPages = isPdf ? pdfPageCount(src) : 0;
 
-    var pageList = askPages(src); // null = all pages, else sorted 1-based page numbers
-    if (pageList === false) return;
+    // { pages: null (all) or sorted 1-based page numbers, combined, separate }
+    var choice = askOptions(src);
+    if (!choice) return;
+    var pageList = choice.pages;
     if (isPdf) {
         if (!pageList) {
             if (!pdfPages) { alert("Could not read the number of pages in this PDF.\nRun again and enter the pages, e.g. 3-4."); return; }
@@ -67,13 +72,13 @@
     }
 
     var stamp = new Date().getTime();
-    var tmpBase = Folder.temp.fsName + "/sb2ai_" + stamp;
+    var tmpBase = Folder.temp.fsName + "/stb2ai_" + stamp;
     var info = new File(tmpBase + ".manifest.txt");
     var done = new File(tmpBase + ".done");
     var layerInfo, pages;
     var previewLinks = [];  // InDesign links still missing (exported as low-res previews)
 
-    // ---------- Step 1 (.indd only): InDesign export, same as indd2ai_v8 ----------
+    // ---------- Step 1 (.indd only): InDesign export, same as indd2ai ----------
     // Each page/layer is split into z-order segments: runs of ordinary items
     // become a one-page PDF, linked graphic frames become "link" entries.
     // NOTE: this function is sent as source text via BridgeTalk, where escape
@@ -476,24 +481,33 @@
                 }
             }
         }
+        // 2d. One file per frame, made before the layers are locked or hidden again
+        var saved = [];
+        if (choice.separate) {
+            if (!outFolder.exists && !outFolder.create()) throw new Error("Cannot create folder " + outFolder.fsName);
+            for (i = 0; i < frames.length; i++) {
+                step = "saving frame " + frames[i].name;
+                saveFrame(frames[i]);
+            }
+            saved.push(outFolder.fsName + "  (" + frames.length + " files)");
+        }
         finishLayers(combined, outLayers);
 
-        step = "saving " + out.fsName;
-        var saveOpts = new IllustratorSaveOptions();
-        saveOpts.pdfCompatible = true;
-        combined.saveAs(out, saveOpts);
-
-        // 2d. One file per frame
-        if (!outFolder.exists && !outFolder.create()) throw new Error("Cannot create folder " + outFolder.fsName);
-        for (i = 0; i < frames.length; i++) {
-            step = "saving frame " + frames[i].name;
-            saveFrame(frames[i]);
+        // 2e. The combined file
+        if (choice.combined) {
+            step = "saving " + out.fsName;
+            var saveOpts = new IllustratorSaveOptions();
+            saveOpts.pdfCompatible = true;
+            combined.saveAs(out, saveOpts);
+            saved.unshift(out.fsName);
+            combined.activate();
+        } else {
+            combined.close(SaveOptions.DONOTSAVECHANGES);
+            combined = null;
         }
-        combined.activate();
 
         alert("Found " + frames.length + " frame(s) of " + fmt(size.w) + " x " + fmt(size.h) + " pt" +
-            " -> artboards of " + abW + " x " + abH + ".\n\nSaved:\n" + out.fsName + "\n" +
-            outFolder.fsName + "  (" + frames.length + " files)" +
+            " -> artboards of " + abW + " x " + abH + ".\n\nSaved:\n" + saved.join("\n") +
             (linkCount ? "\n\n" + linkCount + " linked file(s) kept as links." : "") +
             (previewLinks.length ? "\n\nLINKS MISSING - InDesign used its low-res previews for these, so they may " +
                 "look wrong (e.g. a logo on a white box):\n" + previewLinks.join("\n") +
@@ -838,8 +852,10 @@
         return max;
     }
 
-    function askPages(file) {
-        var text = "", useAll = true;
+    // Ask which pages hold the storyboard and what to save. Returns { pages,
+    // combined, separate } or false when cancelled.
+    function askOptions(file) {
+        var text = "", useAll = true, wantCombined = true, wantSeparate = true;
         while (true) {
             var dlg = new Window("dialog", "Storyboard to frames");
             dlg.alignChildren = "fill";
@@ -860,6 +876,14 @@
             rSome.onClick = function () { rSome.value = true; rAll.value = false; txt.active = true; };
             txt.onChanging = function () { if (txt.text !== "") { rSome.value = true; rAll.value = false; } };
 
+            var outPnl = dlg.add("panel", undefined, "Save as");
+            outPnl.alignChildren = "left";
+            outPnl.margins = 15;
+            var cCombined = outPnl.add("checkbox", undefined, "One .ai with all frames as artboards");
+            var cSeparate = outPnl.add("checkbox", undefined, "One .ai per frame (in a \"_frames\" folder)");
+            cCombined.value = wantCombined;
+            cSeparate.value = wantSeparate;
+
             var btns = dlg.add("group");
             btns.alignment = "right";
             btns.add("button", undefined, "Cancel", { name: "cancel" });
@@ -869,8 +893,12 @@
             if (dlg.show() !== 1) return false;
             text = txt.text;
             useAll = rAll.value && !rSome.value;
-            if (useAll) return null;
-            try { return parsePages(text); } catch (e) { alert(e.message); }
+            wantCombined = cCombined.value;
+            wantSeparate = cSeparate.value;
+            if (!wantCombined && !wantSeparate) { alert("Choose at least one way to save."); continue; }
+            try {
+                return { pages: useAll ? null : parsePages(text), combined: wantCombined, separate: wantSeparate };
+            } catch (e) { alert(e.message); }
         }
     }
 
@@ -904,7 +932,7 @@
     }
 
     function cleanup() {
-        var tmp = Folder.temp.getFiles("sb2ai_" + stamp + "*");
+        var tmp = Folder.temp.getFiles("stb2ai_" + stamp + "*");
         for (var n = 0; n < tmp.length; n++) try { tmp[n].remove(); } catch (e) {}
     }
 })();

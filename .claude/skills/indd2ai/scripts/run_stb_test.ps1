@@ -5,7 +5,7 @@
 #
 #   & .\run_stb_test.ps1 -Source "C:\path\board.pdf" -OutDir "C:\scratch" -Pages "[3,4]"
 #   (-Source can also be an .indd; -Pages "null" = all pages; -Separate "false" skips the per-frame files)
-#   Works with stb2ai_v4 and later.
+#   Works with stb2ai_v0.4 and later.
 #
 # Never writes next to the source, so the user's own output is not overwritten.
 param(
@@ -20,7 +20,7 @@ $ErrorActionPreference = "Stop"
 $repo = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Script) {
     $Script = Get-ChildItem "$repo\stb2ai_v*.jsx" |
-        Sort-Object { [int]($_.BaseName -replace '\D', '') } | Select-Object -Last 1 -ExpandProperty FullName
+        Sort-Object { [version]($_.BaseName -replace '^.*_v', '') } | Select-Object -Last 1 -ExpandProperty FullName
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $od = (Resolve-Path $OutDir).Path.Replace('\', '/')

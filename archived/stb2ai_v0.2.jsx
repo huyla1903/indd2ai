@@ -1,6 +1,6 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      1.0.0
+@version      0.2.0
 @author       La Gia Huy
 @since        2026-11-05
 @updated      2026-11-05
@@ -9,22 +9,30 @@
 @about        Splits a storyboard into one full-size canvas per frame for motion
               work. Reads a PDF or an InDesign file, finds the storyboard frames
               (the largest rectangles of one repeated size) on the chosen pages,
-              and gives each frame its own artboard with a short edge of 1080
-              (e.g. 4:5 frames -> 1080 x 1350; the long edge stays within
-              1080-1920). Everything outside the frames (timings, captions, page
+              and gives each frame its own artboard. Frames with a short edge
+              below 1080 are scaled up to 1080 (e.g. 4:5 frames -> 1080 x 1350;
+              the long edge stays within 1920); larger frames keep their size.
+              Everything outside the frames (timings, captions, page
               header) is left out; objects that stick out of a frame are kept
               whole, as in indd2ai. Saves next to the source:
                 <name>_frames.ai   all frames, laid out like the storyboard
                 <name>_frames/     one .ai per frame, named after its timing
               .indd input keeps the InDesign layers and linked files (same
-              export as indd2ai_v8).
-@changelog    1.0.0  First version.
+              export as indd2ai_v0.8). Keep the linked files next to the .indd
+              or in its Links folder: missing links are exported as InDesign's
+              low-res previews and listed at the end.
+@changelog    Pre-release: versions are 0.N (0.1-0.3 were numbered 1.0.0-3.0.0).
+              0.1.0  First version.
+              0.2.0  Missing InDesign links are listed at the end: InDesign
+                     exports their low-res previews (a logo came out as a white
+                     box). Frames are never scaled down: a short edge of 1080 or
+                     more keeps its size.
 */
 #target illustrator
 
 (function () {
     var TIMEOUT_SEC = 1800;        // max wait for the InDesign export
-    var SHORT_EDGE = 1080;         // output short edge
+    var SHORT_EDGE = 1080;         // smaller frames are scaled up to this short edge
     var LONG_EDGE_MAX = 1920;      // output long edge limit
     var PAGE_GAP = 400;            // pt between storyboard pages in the combined file
     var CANVAS = 16000;            // usable part of Illustrator's canvas (16383 pt)
@@ -58,8 +66,9 @@
     var info = new File(tmpBase + ".manifest.txt");
     var done = new File(tmpBase + ".done");
     var layerInfo, pages;
+    var previewLinks = [];  // InDesign links still missing (exported as low-res previews)
 
-    // ---------- Step 1 (.indd only): InDesign export, same as indd2ai_v8 ----------
+    // ---------- Step 1 (.indd only): InDesign export, same as indd2ai_v0.8 ----------
     // Each page/layer is split into z-order segments: runs of ordinary items
     // become a one-page PDF, linked graphic frames become "link" entries.
     // NOTE: this function is sent as source text via BridgeTalk, where escape
@@ -81,8 +90,22 @@
             vp.rulerOrigin = RulerOrigin.SPREAD_ORIGIN;
             doc.zeroPoint = [0, 0];
 
+            var manifest = { layers: [], pages: [], missingLinks: [] };
+
+            // Links InDesign cannot find (e.g. a Mac server path; InDesign itself
+            // already looks next to the document and in its Links folder) are
+            // exported as their low-res previews - report them.
+            var lks = doc.links.length ? doc.links.everyItem().getElements() : [], seenName = {};
+            for (var k = 0; k < lks.length; k++) {
+                try {
+                    if (lks[k].status === LinkStatus.LINK_MISSING && !seenName[lks[k].name]) {
+                        seenName[lks[k].name] = true;
+                        manifest.missingLinks.push(lks[k].name);
+                    }
+                } catch (e) {}
+            }
+
             var layers = doc.layers.everyItem().getElements();
-            var manifest = { layers: [], pages: [] };
             for (var i = 0; i < layers.length; i++) {
                 var l = layers[i];
                 manifest.layers.push({ name: l.name, visible: l.visible, locked: l.locked });
@@ -304,6 +327,7 @@
         info.close();
         layerInfo = manifest.layers;
         pages = manifest.pages;
+        previewLinks = manifest.missingLinks || [];
         for (var q1 = 0; q1 < pages.length; q1++) { pages[q1].w = pages[q1].width; pages[q1].h = pages[q1].height; }
     }
 
@@ -343,9 +367,11 @@
             throw new Error("No storyboard frames found on the chosen pages.\n" +
                 "Frames are found as same-size rectangles that appear at least twice.");
         }
-        // Artboard: short edge 1080, long edge from the frame ratio (max 1920)
+        // Artboard: small frames are scaled up to a short edge of 1080 (long edge
+        // at most 1920); frames that are already that big keep their size
         S = SHORT_EDGE / Math.min(size.w, size.h);
         if (Math.max(size.w, size.h) * S > LONG_EDGE_MAX) S = LONG_EDGE_MAX / Math.max(size.w, size.h);
+        if (S < 1) S = 1;
         abW = Math.round(size.w * S);
         abH = Math.round(size.h * S);
 
@@ -422,6 +448,9 @@
             " -> artboards of " + abW + " x " + abH + ".\n\nSaved:\n" + out.fsName + "\n" +
             outFolder.fsName + "  (" + frames.length + " files)" +
             (linkCount ? "\n\n" + linkCount + " linked file(s) kept as links." : "") +
+            (previewLinks.length ? "\n\nLINKS MISSING - InDesign used its low-res previews for these, so they may " +
+                "look wrong (e.g. a logo on a white box):\n" + previewLinks.join("\n") +
+                "\nPut these files (or the package's Links folder) next to the .indd and run again." : "") +
             (noFramePages.length ? "\n\nNo frames on page(s): " + noFramePages.join(", ") : "") +
             (missing.length ? "\n\nLinked files not found (left out):\n" + missing.join("\n") : ""));
     } catch (err) {

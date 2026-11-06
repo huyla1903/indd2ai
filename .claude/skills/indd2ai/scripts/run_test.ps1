@@ -6,7 +6,7 @@
 #   .\run_test.ps1 -Indd "C:\path\file.indd" -OutDir "C:\scratch"
 #   .\run_test.ps1 -Indd ... -OutDir ... -Pages "[1,3]"   # absolute 1-based pages
 #   -Indd can also be a PDF. -Separate "false" skips the one-file-per-page output.
-#   Works with indd2ai_v10 and later (v9 and older had a different dialog).
+#   Works with indd2ai_v0.10 and later (0.9 and older had a different dialog).
 #
 # Never writes next to the .indd, so the user's own .ai is not overwritten.
 param(
@@ -21,7 +21,7 @@ $ErrorActionPreference = "Stop"
 $repo = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Script) {
     $Script = Get-ChildItem "$repo\indd2ai_v*.jsx" |
-        Sort-Object { [int]($_.BaseName -replace '\D', '') } | Select-Object -Last 1 -ExpandProperty FullName
+        Sort-Object { [version]($_.BaseName -replace '^.*_v', '') } | Select-Object -Last 1 -ExpandProperty FullName
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $od = (Resolve-Path $OutDir).Path.Replace('\', '/')

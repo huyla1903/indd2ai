@@ -1,11 +1,11 @@
 ---
 name: indd2ai
-description: Work on the id2ai InDesign/PDF -> Illustrator converter (indd2ai_vN.jsx) and its sibling stb2ai_vN.jsx (storyboard frames -> one 1080 canvas per frame). Use when converting an .indd or PDF to .ai, when splitting a storyboard into frames, when a converted .ai looks wrong (stacking order, missing/hidden items, offsets, clipping masks, layers, links), when adding a feature to the script, or when the script fails on someone's machine. Covers how the pipeline works, how to inspect an .indd and test the script end-to-end without dialogs via COM, and the known pitfalls.
+description: Work on the id2ai InDesign/PDF -> Illustrator converter (indd2ai_v0.N.jsx) and its sibling stb2ai_v0.N.jsx (storyboard frames -> one 1080 canvas per frame). Use when converting an .indd or PDF to .ai, when splitting a storyboard into frames, when a converted .ai looks wrong (stacking order, missing/hidden items, offsets, clipping masks, layers, links), when adding a feature to the script, or when the script fails on someone's machine. Covers how the pipeline works, how to inspect an .indd and test the script end-to-end without dialogs via COM, and the known pitfalls.
 ---
 
 # indd2ai: InDesign -> Illustrator converter
 
-The current script is the highest-numbered `indd2ai_vN.jsx` in the repo root. Read
+The current script is the highest-numbered `indd2ai_v0.N.jsx` in the repo root. Read
 `CLAUDE.md` first: it has the coding rules (ES3, a self-contained `inDesignPart()`
 with no backslashes, coordinate conventions, temp-file cleanup, how to version).
 This skill covers how the script works, how to test it, and what has gone wrong
@@ -74,17 +74,17 @@ to the user's files.
   index within its type. `allPageItems` is in true front -> back order but also
   includes nested items, so use `kids(container)` (direct children filtered by
   `parent`) and `zSort()` for master items. This bug put dark backgrounds over
-  speech bubbles, and bubble rectangles over their own text (v6).
+  speech bubbles, and bubble rectangles over their own text (0.6).
 - **Illustrator wraps every opened PDF page in an artboard-size clip group.**
   `pageClipIndex()` unwraps a clip group only when the mask is a 4-point
   rectangle matching the page (within 1 pt, area within 1%), every other child
   lies inside it, and the group has opacity 100 and blend mode Normal. Opacity
   masks cannot be detected from script, so keep the conditions this strict.
   Masks that crop something (avatars, link frames, overhanging art) must stay
-  (v7).
+  (0.7).
 - **`duplicate()` keeps the absolute canvas position**, and each document's
   canvas is centred on its own first artboard. Measure where the copy landed and
-  translate it, and work in `DOCUMENTCOORDINATESYSTEM` (v4).
+  translate it, and work in `DOCUMENTCOORDINATESYSTEM` (0.4).
 - **Illustrator ignores PDF layers**, which is why each page and layer is
   exported separately and links are placed by script.
 - **BridgeTalk double-escapes string escapes** in the sent source. Keep
@@ -95,7 +95,7 @@ to the user's files.
   `placedItems.add()` + `embed()`. `duplicate()` into another document without moving keeps it intact.
   stb2ai (and indd2ai's PDF input) therefore place each page pre-scaled at its final position, embeds it and only deletes
   items. Per-frame files are duplicates with the artboard moved to the art (found 2026-11-05).
-  indd2ai (v8 and v9) translates its copies and loses some fades: on the test sample, the 14-15 sec bubble fade is missing (open issue).
+  indd2ai's `.indd` path (0.8 and later) translates its copies and loses some fades: on the test sample, the 14-15 sec bubble fade is missing (open issue).
 - **Missing InDesign links export as low-res previews.** A link status of `1819109747` (`'lmis'`)
   means missing. The previews have no transparency, so a negative logo comes out as a white box
   (2026-11-05, the sample `.indd` links to `/Volumes/<share>/...` on a Mac server). InDesign
@@ -110,7 +110,7 @@ to the user's files.
   - A PSD with layers hidden in Object Layer Options (`graphicLayerOptions.graphicLayers[i].currentVisibility`)
     or with a clipping path cannot be reproduced on an Illustrator link (a cut-out photo showed
     its background). stb2ai and indd2ai send such frames through the PDF.
-  - Both fixes are in indd2ai v9+ and stb2ai v3+.
+  - Both fixes are in indd2ai 0.9+ and stb2ai 0.3+.
 - Illustrator opens **a different page without an error** when `pageToOpen` is past the end of a
   PDF. Count the pages yourself (both scripts read `/Type/Pages ... /Count`).
 - Embedded PDF pages at 4x are about 7700 pt wide. Lay the pages out so they stay inside the
@@ -127,14 +127,14 @@ or nothing at all. Then check these likely causes:
 - the InDesign version is older than the one that saved the file (`app.open`
   fails)
 - InDesign shows a startup or sign-in dialog that blocks BridgeTalk
-- non-ASCII user or folder names (mitigated in v6 by URI-encoding)
+- non-ASCII user or folder names (mitigated in 0.6 by URI-encoding)
 - missing fonts or links (links fall back into the PDF)
 - OneDrive files that are online-only
 
 ## Releasing a change
 
 Follow CLAUDE.md:
-- copy to `indd2ai_v(N+1).jsx` and move the old file into `archived/`
+- copy to `indd2ai_v0.(N+1).jsx` and move the old file into `archived/`
 - bump `@version` and `@updated`, and add a `@changelog` line
 - update the README versions table and usage filename, and the current-file
   name in CLAUDE.md
