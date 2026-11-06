@@ -5,13 +5,17 @@
 #
 #   .\run_test.ps1 -Indd "C:\path\file.indd" -OutDir "C:\scratch"
 #   .\run_test.ps1 -Indd ... -OutDir ... -Pages "[1,3]"   # absolute 1-based pages
+#   -Indd can also be a PDF. -Separate "false" skips the one-file-per-page output.
+#   Works with indd2ai_v10 and later (v9 and older had a different dialog).
 #
 # Never writes next to the .indd, so the user's own .ai is not overwritten.
 param(
     [Parameter(Mandatory = $true)][string]$Indd,
     [Parameter(Mandatory = $true)][string]$OutDir,
     [string]$Script,
-    [string]$Pages = "null"
+    [string]$Pages = "null",
+    [string]$Combined = "true",
+    [string]$Separate = "true"   # also write one .ai per page into OutDir\<name>_pages
 )
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path "$PSScriptRoot\..\..\..\.."
@@ -27,11 +31,11 @@ $log = "$od/harness_log.txt"
 Remove-Item $log -ErrorAction SilentlyContinue
 
 $h = Get-Content -Raw -Encoding UTF8 $Script
-$h = $h.Replace('File.openDialog("Select an InDesign file", "InDesign:*.indd;*.indt")', "new File(`"$in`")")
-$h = $h.Replace('var pageList = askPages(indd);', "var pageList = $Pages;")
-$h = $h.Replace("    try {`n        if (!pageInfo.length", "    out = new File(`"$od/${base}_test.ai`");`n    try {`n        if (!pageInfo.length")
-$h = $h.Replace("        target.saveAs(out, saveOpts);", @"
-        target.saveAs(out, saveOpts);
+$h = $h.Replace('File.openDialog("Select an InDesign or PDF file", "InDesign or PDF:*.indd;*.indt;*.pdf")', "new File(`"$in`")")
+$h = $h.Replace('var choice = askOptions(src);', "var choice = { pages: $Pages, combined: $Combined, separate: $Separate };")
+$h = $h.Replace("    try {`n        if (!pageInfo.length", "    out = new File(`"$od/${base}_test.ai`");`n    outFolder = new Folder(`"$od/${base}_pages`");`n    try {`n        if (!pageInfo.length")
+$h = $h.Replace("            target.saveAs(out, saveOpts);", @"
+            target.saveAs(out, saveOpts);
         var ln = [];
         for (var c = 0; c < target.layers.length; c++) ln.push(target.layers[c].name + " (" + target.layers[c].pageItems.length + " items)");
         alert("TEST layers: " + ln.join("; "));
@@ -49,7 +53,7 @@ $h = $h.Replace("        target.saveAs(out, saveOpts);", @"
         }
 "@)
 $h = "var alert = function (m) { var f = new File(`"$log`"); f.encoding = 'UTF-8'; f.open('a'); f.writeln(m); f.close(); };`n" + $h
-if ($h -match 'openDialog' -or $h -match 'askPages\(indd\)' -or $h -notmatch '_test\.ai' -or $h -notmatch 'TEST layers') {
+if ($h -match 'openDialog' -or $h -match 'askOptions\(src\);' -or $h -notmatch '_pages"\);' -or $h -notmatch '_test\.ai' -or $h -notmatch 'TEST layers') {
     throw "Harness replacements failed - the script's structure changed; update run_test.ps1."
 }
 $harness = "$od/harness.jsx"

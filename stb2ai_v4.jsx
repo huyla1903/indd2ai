@@ -1,0 +1,937 @@
+/*
+@title        Storyboard frames to Illustrator
+@version      4.0.0
+@author       La Gia Huy
+@since        2026-11-05
+@updated      2026-11-05
+@ai           ExtendScript (ECMA-262 3rd ed)
+@target       Illustrator (+ InDesign via BridgeTalk for .indd input)
+@about        Splits a storyboard into one full-size canvas per frame for motion
+              work. Reads a PDF or an InDesign file, finds the storyboard frames
+              (the largest rectangles of one repeated size) on the chosen pages,
+              and gives each frame its own artboard. Frames with a short edge
+              below 1080 are scaled up to 1080 (e.g. 4:5 frames -> 1080 x 1350;
+              the long edge stays within 1920); larger frames keep their size.
+              Everything outside the frames (timings, captions, page
+              header) is left out; objects that stick out of a frame are kept
+              whole, as in indd2ai. Saves next to the source (either or both):
+                <name>_frames.ai   all frames, laid out like the storyboard
+                <name>_frames/     one .ai per frame, named after its timing
+              .indd input keeps the InDesign layers and linked files (same
+              export as indd2ai). Keep the linked files next to the .indd
+              or in its Links folder: missing links are exported as InDesign's
+              low-res previews and listed at the end.
+@changelog    1.0.0  First version.
+              2.0.0  Missing InDesign links are listed at the end: InDesign
+                     exports their low-res previews (a logo came out as a white
+                     box). Frames are never scaled down: a short edge of 1080 or
+                     more keeps its size.
+              3.0.0  Linked .ai/.pdf files are cropped like in InDesign (the
+                     logo was too small and squashed). Linked images with a
+                     clipping path or hidden PSD layers (Object Layer Options)
+                     are rendered by InDesign instead of placed as links (a
+                     cut-out photo showed its background). Images are exported
+                     without downsampling.
+              4.0.0  Renamed from storyboard2ai to stb2ai. Output choice: one .ai
+                     with all frames as artboards and/or one .ai per frame.
+*/
+#target illustrator
+
+(function () {
+    var TIMEOUT_SEC = 1800;        // max wait for the InDesign export
+    var SHORT_EDGE = 1080;         // smaller frames are scaled up to this short edge
+    var LONG_EDGE_MAX = 1920;      // output long edge limit
+    var PAGE_GAP = 400;            // pt between storyboard pages in the combined file
+    var CANVAS = 16000;            // usable part of Illustrator's canvas (16383 pt)
+    var MIN_FRAME = 0.08;          // a frame is at least 8% of the page width and height...
+    var MAX_FRAME = 0.85;          // ...and at most 85% of it
+    var SIZE_TOL = 0.03;           // frames within 3% of each other's size are the same size
+    var INSIDE = 0.5;              // share of an item's area that must lie in a frame
+    var EDGE_TOL = 2;              // pt, on the storyboard
+    var LABEL_DIST = 40;           // pt: a timing label sits at most this far above its frame
+
+    var src = File.openDialog("Select a storyboard (PDF or InDesign file)", "Storyboard:*.pdf;*.indd;*.indt");
+    if (!src) return;
+    var isPdf = /\.pdf$/i.test(src.name);
+    var pdfPages = isPdf ? pdfPageCount(src) : 0;
+
+    // { pages: null (all) or sorted 1-based page numbers, combined, separate }
+    var choice = askOptions(src);
+    if (!choice) return;
+    var pageList = choice.pages;
+    if (isPdf) {
+        if (!pageList) {
+            if (!pdfPages) { alert("Could not read the number of pages in this PDF.\nRun again and enter the pages, e.g. 3-4."); return; }
+            pageList = [];
+            for (var n0 = 1; n0 <= pdfPages; n0++) pageList.push(n0);
+        } else if (pdfPages && pageList[pageList.length - 1] > pdfPages) {
+            alert("Page " + pageList[pageList.length - 1] + " does not exist - the PDF has " + pdfPages + " page(s).");
+            return;
+        }
+    }
+
+    var stamp = new Date().getTime();
+    var tmpBase = Folder.temp.fsName + "/stb2ai_" + stamp;
+    var info = new File(tmpBase + ".manifest.txt");
+    var done = new File(tmpBase + ".done");
+    var layerInfo, pages;
+    var previewLinks = [];  // InDesign links still missing (exported as low-res previews)
+
+    // ---------- Step 1 (.indd only): InDesign export, same as indd2ai ----------
+    // Each page/layer is split into z-order segments: runs of ordinary items
+    // become a one-page PDF, linked graphic frames become "link" entries.
+    // NOTE: this function is sent as source text via BridgeTalk, where escape
+    // sequences in string literals arrive double-escaped - so no backslashes in here.
+    function inDesignPart(inddUri, pdfBase, infoUri, doneUri, pageList) {
+        var result = "OK";
+        var doc = null;
+        inddUri = decodeURI(inddUri);
+        pdfBase = decodeURI(pdfBase);
+        infoUri = decodeURI(infoUri);
+        doneUri = decodeURI(doneUri);
+        var savedSampling = null;
+        try {
+            app.scriptPreferences.userInteractionLevel = UserInteractionLevels.NEVER_INTERACT;
+            doc = app.open(new File(inddUri), false);
+
+            var vp = doc.viewPreferences;
+            vp.horizontalMeasurementUnits = MeasurementUnits.POINTS;
+            vp.verticalMeasurementUnits = MeasurementUnits.POINTS;
+            vp.rulerOrigin = RulerOrigin.SPREAD_ORIGIN;
+            doc.zeroPoint = [0, 0];
+
+            var manifest = { layers: [], pages: [], missingLinks: [] };
+
+            // Links InDesign cannot find (e.g. a Mac server path; InDesign itself
+            // already looks next to the document and in its Links folder) are
+            // exported as their low-res previews - report them.
+            var lks = doc.links.length ? doc.links.everyItem().getElements() : [], seenName = {};
+            for (var k = 0; k < lks.length; k++) {
+                try {
+                    if (lks[k].status === LinkStatus.LINK_MISSING && !seenName[lks[k].name]) {
+                        seenName[lks[k].name] = true;
+                        manifest.missingLinks.push(lks[k].name);
+                    }
+                } catch (e) {}
+            }
+
+            var layers = doc.layers.everyItem().getElements();
+            for (var i = 0; i < layers.length; i++) {
+                var l = layers[i];
+                manifest.layers.push({ name: l.name, visible: l.visible, locked: l.locked });
+                l.locked = false;
+                l.printable = true;
+                l.visible = false;
+            }
+
+            var p = app.pdfExportPreferences;
+            p.exportReaderSpreads = false;
+            p.acrobatCompatibility = AcrobatCompatibility.ACROBAT_8;
+            p.exportLayers = false;
+            p.exportWhichLayers = ExportLayerOptions.EXPORT_VISIBLE_PRINTABLE_LAYERS;
+            p.useDocumentBleedWithPDF = false;
+            p.viewPDF = false;
+            p.cropMarks = false;
+            p.bleedMarks = false;
+            p.registrationMarks = false;
+            p.colorBars = false;
+            p.pageInformationMarks = false;
+            p.optimizePDF = false;
+            p.includeSlugWithPDF = false;
+            // Frames are scaled up about 4x, so keep images at full resolution.
+            // These are InDesign's own export settings: restored at the end.
+            savedSampling = [p.colorBitmapSampling, p.grayscaleBitmapSampling, p.monochromeBitmapSampling];
+            p.colorBitmapSampling = Sampling.NONE;
+            p.grayscaleBitmapSampling = Sampling.NONE;
+            p.monochromeBitmapSampling = Sampling.NONE;
+
+            var origVis = {};
+            var fileNo = 0;
+
+            function elements(col) { return col.length ? col.everyItem().getElements() : []; }
+
+            // Direct children of a spread or group, front -> back (pageItems is not
+            // in stacking order, allPageItems is)
+            function kids(c) {
+                var all = c.allPageItems, r = [], cName = c.constructor.name, cId = c.id;
+                for (var a = 0; a < all.length; a++) {
+                    try {
+                        var pa = all[a].parent;
+                        if (pa.id === cId && pa.constructor.name === cName) r.push(all[a]);
+                    } catch (e) {}
+                }
+                return r;
+            }
+
+            function zSort(items) {
+                var rank = {}, spreadNo = {}, nSpreads = 0, a, b;
+                for (a = 0; a < items.length; a++) {
+                    var sp = items[a].parent, key = sp.constructor.name + sp.id;
+                    if (spreadNo[key] !== undefined) continue;
+                    spreadNo[key] = nSpreads++;
+                    var all = sp.allPageItems;
+                    for (b = 0; b < all.length; b++) rank[all[b].id] = spreadNo[key] * 1000000 + b;
+                }
+                return items.sort(function (x, y) { return rank[x.id] - rank[y.id]; });
+            }
+
+            function leaves(items, out) {
+                for (var a = 0; a < items.length; a++) {
+                    var it = items[a];
+                    if (it.constructor.name === "Group") leaves(kids(it), out);
+                    else out.push(it);
+                }
+                return out;
+            }
+
+            function onLayer(items, layer) {
+                var r = [];
+                for (var a = 0; a < items.length; a++) {
+                    try { if (items[a].itemLayer.id === layer.id) r.push(items[a]); } catch (e) {}
+                }
+                return r;
+            }
+
+            function intersects(b, pb) {
+                return b[0] < pb[2] && b[2] > pb[0] && b[1] < pb[3] && b[3] > pb[1];
+            }
+
+            function wasVisible(it) {
+                if (origVis[it.id] === undefined) origVis[it.id] = it.visible;
+                return origVis[it.id];
+            }
+
+            function setVis(it, v) {
+                try { it.locked = false; } catch (e) {}
+                try { if (it.visible !== v) it.visible = v; } catch (e) {}
+            }
+
+            function isLinkedFrame(it) {
+                try {
+                    if (it.constructor.name !== "Rectangle" || it.graphics.length === 0) return false;
+                    var g = it.graphics[0], lk = g.itemLink;
+                    if (!lk || !lk.isValid) return false;
+                    if (lk.status !== LinkStatus.NORMAL && lk.status !== LinkStatus.LINK_OUT_OF_DATE) return false;
+                    if (it.absoluteRotationAngle !== 0 || it.absoluteShearAngle !== 0) return false;
+                    if (g.absoluteRotationAngle !== 0 || g.absoluteShearAngle !== 0) return false;
+                    if (g.absoluteFlip !== Flip.NONE) return false;
+                    if (it.paths.length !== 1 || it.paths[0].pathPoints.length !== 4) return false;
+                    // InDesign-only image settings Illustrator cannot reproduce on a
+                    // link: a clipping path, or layers of the PSD/AI switched off in
+                    // Object Layer Options. Such frames go through the PDF instead.
+                    try { if (g.clippingPath.clippingType !== ClippingPathType.NONE) return false; } catch (e) {}
+                    try { if (hasHiddenLayer(g.graphicLayerOptions.graphicLayers)) return false; } catch (e) {}
+                    return true;
+                } catch (e) { return false; }
+            }
+
+            function hasHiddenLayer(gl) {
+                for (var a = 0; a < gl.length; a++) {
+                    if (!gl[a].currentVisibility) return true;
+                    try { if (hasHiddenLayer(gl[a].graphicLayers)) return true; } catch (e) {}
+                }
+                return false;
+            }
+
+            // How InDesign crops a placed PDF/AI, so Illustrator can place it the same way
+            function cropOf(g) {
+                try {
+                    var c = g.pdfAttributes.pdfCrop;
+                    if (c === PDFCrop.CROP_ART) return "art";
+                    if (c === PDFCrop.CROP_PDF) return "crop";
+                    if (c === PDFCrop.CROP_TRIM) return "trim";
+                    if (c === PDFCrop.CROP_BLEED) return "bleed";
+                    if (c === PDFCrop.CROP_MEDIA) return "media";
+                    return "content";
+                } catch (e) { return ""; }
+            }
+
+            function rel(b, pb) { return [b[0] - pb[0], b[1] - pb[1], b[2] - pb[0], b[3] - pb[1]]; }
+
+            var pages = elements(doc.pages);
+            if (pageList) {
+                var picked = [];
+                for (var n = 0; n < pageList.length; n++) {
+                    if (pageList[n] > pages.length) {
+                        throw new Error("Page " + pageList[n] + " does not exist - the document has " +
+                            pages.length + " page(s).");
+                    }
+                    picked.push(pages[pageList[n] - 1]);
+                }
+                pages = picked;
+            }
+            for (var pi = 0; pi < pages.length; pi++) {
+                var page = pages[pi];
+                var pb = page.bounds;
+                var pInfo = { number: page.documentOffset + 1, width: pb[3] - pb[1], height: pb[2] - pb[0], layers: [] };
+                var spreadItems = kids(page.parent);
+                var masterItems = [];
+                try { masterItems = zSort(page.masterPageItems); } catch (e) {}
+                p.pageRange = "+" + (page.documentOffset + 1);
+
+                for (var li = 0; li < layers.length; li++) {
+                    var layer = layers[li];
+                    var all = leaves(onLayer(spreadItems, layer), []);
+                    var masters = [], mine = [], a;
+                    var m0 = leaves(onLayer(masterItems, layer), []);
+                    for (a = 0; a < m0.length; a++) if (wasVisible(m0[a])) masters.push(m0[a]);
+                    for (a = 0; a < all.length; a++) {
+                        if (wasVisible(all[a]) && intersects(all[a].visibleBounds, pb)) mine.push(all[a]);
+                    }
+
+                    var segs = [], cur = null;
+                    if (masters.length) { cur = { type: "pdf", masters: true, ids: {} }; segs.push(cur); }
+                    for (a = mine.length - 1; a >= 0; a--) {
+                        var it = mine[a];
+                        if (isLinkedFrame(it)) {
+                            var g = it.graphics[0];
+                            segs.push({
+                                type: "link",
+                                file: g.itemLink.filePath,
+                                name: it.name || g.itemLink.name,
+                                frame: rel(it.geometricBounds, pb),
+                                image: rel(g.geometricBounds, pb),
+                                opacity: it.transparencySettings.blendingSettings.opacity,
+                                crop: cropOf(g)
+                            });
+                            cur = null;
+                        } else {
+                            if (!cur) { cur = { type: "pdf", masters: false, ids: {} }; segs.push(cur); }
+                            cur.ids[it.id] = true;
+                        }
+                    }
+
+                    if (segs.length) {
+                        layer.visible = true;
+                        for (var s = 0; s < segs.length; s++) {
+                            var seg = segs[s];
+                            if (seg.type !== "pdf") continue;
+                            for (a = 0; a < all.length; a++) setVis(all[a], origVis[all[a].id] && seg.ids[all[a].id] === true);
+                            for (a = 0; a < masters.length; a++) setVis(masters[a], seg.masters);
+                            seg.file = pdfBase + "_" + (fileNo++) + ".pdf";
+                            doc.exportFile(ExportFormat.PDF_TYPE, new File(seg.file), false);
+                            delete seg.ids;
+                        }
+                        for (a = 0; a < all.length; a++) setVis(all[a], origVis[all[a].id]);
+                        for (a = 0; a < masters.length; a++) setVis(masters[a], true);
+                        layer.visible = false;
+                    }
+                    pInfo.layers.push(segs);
+                }
+                manifest.pages.push(pInfo);
+            }
+
+            var f = new File(infoUri);
+            f.encoding = "UTF-8";
+            f.open("w"); f.write(manifest.toSource()); f.close();
+        } catch (e) {
+            result = "ERR: " + e + (e.line ? " (line " + e.line + ")" : "");
+        }
+        if (savedSampling) {
+            try {
+                var ps = app.pdfExportPreferences;
+                ps.colorBitmapSampling = savedSampling[0];
+                ps.grayscaleBitmapSampling = savedSampling[1];
+                ps.monochromeBitmapSampling = savedSampling[2];
+            } catch (e3) {}
+        }
+        try { if (doc) doc.close(SaveOptions.NO); } catch (e2) {}
+        var d = new File(doneUri);
+        d.open("w"); d.write(result); d.close();
+    }
+
+    function quote(s) { return '"' + encodeURI(s) + '"'; }
+
+    // pages[i] = { number, w, h, layers: [segments per layer, bottom -> top] }
+    // A segment is { type: "pdf", file, page } or an InDesign "link" entry.
+    if (isPdf) {
+        layerInfo = [{ name: "Layer 1", visible: true, locked: false }];
+        pages = [];
+        for (var q0 = 0; q0 < pageList.length; q0++) {
+            pages.push({ number: pageList[q0], layers: [[{ type: "pdf", file: src.fsName, page: pageList[q0] }]] });
+        }
+    } else {
+        if (!BridgeTalk.isRunning("indesign")) BridgeTalk.launch("indesign");
+        var bt = new BridgeTalk();
+        bt.target = "indesign";
+        bt.body = "(" + inDesignPart.toString() + ")(" +
+            quote(src.fsName) + "," + quote(tmpBase) + "," +
+            quote(info.fsName) + "," + quote(done.fsName) + "," +
+            (pageList ? "[" + pageList.join(",") + "]" : "null") + ");";
+        bt.onError = function (m) { try { done.open("w"); done.write("ERR: " + m.body); done.close(); } catch (e) {} };
+        bt.send();
+
+        var waited = 0;
+        while (!done.exists && waited < TIMEOUT_SEC) {
+            BridgeTalk.pump();
+            $.sleep(500);
+            waited += 0.5;
+        }
+        if (!done.exists) { cleanup(); alert("Timed out waiting for InDesign."); return; }
+        $.sleep(500);
+        done.encoding = "UTF-8";
+        done.open("r"); var status = done.read(); done.close();
+        if (status !== "OK") { cleanup(); alert("InDesign export failed:\n" + status); return; }
+        info.encoding = "UTF-8";
+        info.open("r");
+        var manifest = eval(info.read());
+        info.close();
+        layerInfo = manifest.layers;
+        pages = manifest.pages;
+        previewLinks = manifest.missingLinks || [];
+        for (var q1 = 0; q1 < pages.length; q1++) { pages[q1].w = pages[q1].width; pages[q1].h = pages[q1].height; }
+    }
+
+    // ---------- Step 2: find the frames, build the files ----------
+    // PDF artwork from InDesign carries opacity masks (gradient feathers, fades)
+    // that are not linked to their art: moving or scaling the art afterwards
+    // leaves the mask behind. So nothing is transformed after import: each page
+    // is placed already scaled and in its final position, embedded, and
+    // everything outside the frames is deleted.
+    var oldUI = app.userInteractionLevel;
+    app.userInteractionLevel = UserInteractionLevel.DONTDISPLAYALERTS;
+    var oldCoords = app.coordinateSystem;
+    app.coordinateSystem = CoordinateSystem.DOCUMENTCOORDINATESYSTEM;
+    var pdfOpts = app.preferences.PDFFileOptions;
+    var oldPageToOpen = pdfOpts.pageToOpen;
+    var oldCropBox = pdfOpts.pDFCropToBox;
+    var combined = null;
+    var outLayers;
+    var step = "setup";
+    var missing = [];
+    var linkCount = 0;
+    var frames = [];
+    var noFramePages = [];
+    var suffix = "_frames" + (pageList ? "_p" + rangesText(pageList, "-", "_") : "");
+    var baseName = src.fsName.replace(/\.[^.\\\/]+$/, "");
+    var out = new File(baseName + suffix + ".ai");
+    var outFolder = new Folder(baseName + suffix);
+    var abW, abH, S, i;
+
+    try {
+        if (!pages.length || !layerInfo.length) throw new Error("No pages or layers to convert.");
+        pdfOpts.pDFCropToBox = PDFBoxType.PDFCROPBOX;
+
+        // 2a. Frames: the largest rectangles of one repeated size
+        var size = findFrames();
+        if (!size) {
+            throw new Error("No storyboard frames found on the chosen pages.\n" +
+                "Frames are found as same-size rectangles that appear at least twice.");
+        }
+        // Artboard: small frames are scaled up to a short edge of 1080 (long edge
+        // at most 1920); frames that are already that big keep their size
+        S = SHORT_EDGE / Math.min(size.w, size.h);
+        if (Math.max(size.w, size.h) * S > LONG_EDGE_MAX) S = LONG_EDGE_MAX / Math.max(size.w, size.h);
+        if (S < 1) S = 1;
+        abW = Math.round(size.w * S);
+        abH = Math.round(size.h * S);
+
+        // 2b. Combined document: the chosen pages scaled by S, in a grid, with an
+        // artboard on every frame
+        step = "laying out the combined document";
+        var used = [], cellW = 0, cellH = 0;
+        for (i = 0; i < pages.length; i++) {
+            if (!framesOnPage(i).length) { noFramePages.push(pages[i].number); continue; }
+            used.push(i);
+            cellW = Math.max(cellW, pages[i].w * S);
+            cellH = Math.max(cellH, pages[i].h * S);
+        }
+        // The most compact grid that fits on the canvas
+        var cols = 0, rows = 0, bestSide = Infinity;
+        for (var c = 1; c <= used.length; c++) {
+            var rr = Math.ceil(used.length / c);
+            var side = Math.max(c * (cellW + PAGE_GAP) - PAGE_GAP, rr * (cellH + PAGE_GAP) - PAGE_GAP);
+            if (side <= CANVAS && side < bestSide) { bestSide = side; cols = c; rows = rr; }
+        }
+        if (!cols) {
+            throw new Error(used.length + " storyboard pages scaled to full size (" + Math.round(cellW) + " x " +
+                Math.round(cellH) + " pt each) do not fit on Illustrator's canvas.\nRun the script for fewer pages at a time.");
+        }
+        combined = app.documents.add(DocumentColorSpace.RGB, abW, abH, 1);
+        outLayers = makeLayers(combined);
+        var r0 = combined.artboards[0].artboardRect;
+        var left0 = (r0[0] + r0[2]) / 2 - (cols * (cellW + PAGE_GAP) - PAGE_GAP) / 2;
+        var top0 = (r0[1] + r0[3]) / 2 + (rows * (cellH + PAGE_GAP) - PAGE_GAP) / 2;
+        for (i = 0; i < used.length; i++) {
+            pages[used[i]].px = left0 + (i % cols) * (cellW + PAGE_GAP);
+            pages[used[i]].py = top0 - Math.floor(i / cols) * (cellH + PAGE_GAP);
+        }
+        for (i = 0; i < frames.length; i++) {
+            var f = frames[i], pg = pages[f.page];
+            // frame on the scaled page, and the artboard centred on it
+            f.d = [pg.px + f.x * S, pg.py - f.y * S, pg.px + (f.x + f.w) * S, pg.py - (f.y + f.h) * S];
+            var ax = Math.round((f.d[0] + f.d[2] - abW) / 2), ay = Math.round((f.d[1] + f.d[3] + abH) / 2);
+            f.ab = [ax, ay, ax + abW, ay - abH];
+            var ab = i === 0 ? combined.artboards[0] : combined.artboards.add(f.ab);
+            ab.artboardRect = f.ab;
+            ab.name = f.name;
+            f.items = [];
+        }
+
+        // 2c. Place, embed and trim each page, layer by layer, bottom -> top
+        for (i = 0; i < used.length; i++) {
+            var page = pages[used[i]], pf = framesOnPage(used[i]);
+            for (var li = layerInfo.length - 1; li >= 0; li--) {
+                var segs = page.layers[li];
+                step = "page " + page.number + ", layer \"" + layerInfo[li].name + "\"";
+                for (var s = 0; s < segs.length; s++) {
+                    if (segs[s].type === "link") placeLink(outLayers[li], segs[s], page, pf, li);
+                    else placePdf(outLayers[li], new File(segs[s].file), segs[s].page || 1, page, pf, li);
+                }
+            }
+        }
+        // 2d. One file per frame, made before the layers are locked or hidden again
+        var saved = [];
+        if (choice.separate) {
+            if (!outFolder.exists && !outFolder.create()) throw new Error("Cannot create folder " + outFolder.fsName);
+            for (i = 0; i < frames.length; i++) {
+                step = "saving frame " + frames[i].name;
+                saveFrame(frames[i]);
+            }
+            saved.push(outFolder.fsName + "  (" + frames.length + " files)");
+        }
+        finishLayers(combined, outLayers);
+
+        // 2e. The combined file
+        if (choice.combined) {
+            step = "saving " + out.fsName;
+            var saveOpts = new IllustratorSaveOptions();
+            saveOpts.pdfCompatible = true;
+            combined.saveAs(out, saveOpts);
+            saved.unshift(out.fsName);
+            combined.activate();
+        } else {
+            combined.close(SaveOptions.DONOTSAVECHANGES);
+            combined = null;
+        }
+
+        alert("Found " + frames.length + " frame(s) of " + fmt(size.w) + " x " + fmt(size.h) + " pt" +
+            " -> artboards of " + abW + " x " + abH + ".\n\nSaved:\n" + saved.join("\n") +
+            (linkCount ? "\n\n" + linkCount + " linked file(s) kept as links." : "") +
+            (previewLinks.length ? "\n\nLINKS MISSING - InDesign used its low-res previews for these, so they may " +
+                "look wrong (e.g. a logo on a white box):\n" + previewLinks.join("\n") +
+                "\nPut these files (or the package's Links folder) next to the .indd and run again." : "") +
+            (noFramePages.length ? "\n\nNo frames on page(s): " + noFramePages.join(", ") : "") +
+            (missing.length ? "\n\nLinked files not found (left out):\n" + missing.join("\n") : ""));
+    } catch (err) {
+        alert("Failed at " + step + ":\n" + err + (err.line ? "\nLine: " + err.line : ""));
+    } finally {
+        pdfOpts.pageToOpen = oldPageToOpen;
+        pdfOpts.pDFCropToBox = oldCropBox;
+        app.userInteractionLevel = oldUI;
+        app.coordinateSystem = oldCoords;
+        cleanup();
+    }
+
+    // ---------- frames ----------
+
+    // Open each page's PDF artwork, collect rectangles and texts (page
+    // coordinates: x right, y down, from the page's top-left), group the
+    // rectangles by size and keep the largest size that occurs at least twice.
+    // Fills frames[] in reading order and returns the typical frame size.
+    function findFrames() {
+        var cands = [], clusters = [], n, m, li, s, c, cl, best = null;
+        for (n = 0; n < pages.length; n++) {
+            pages[n].texts = [];
+            for (li = 0; li < layerInfo.length; li++) {
+                if (!layerInfo[li].visible) continue;
+                var segs = pages[n].layers[li];
+                for (s = 0; s < segs.length; s++) {
+                    step = "page " + pages[n].number + ", looking for frames";
+                    if (segs[s].type === "link") {
+                        var fb = segs[s].frame; // [top, left, bottom, right]
+                        addCand(cands, n, fb[1], fb[0], fb[3] - fb[1], fb[2] - fb[0], pages[n]);
+                    } else {
+                        scanPdf(new File(segs[s].file), segs[s].page || 1, n, cands);
+                    }
+                }
+            }
+        }
+        cands.sort(function (a, b) { return b.w * b.h - a.w * a.h; });
+        for (n = 0; n < cands.length; n++) {
+            c = cands[n];
+            cl = null;
+            for (m = 0; m < clusters.length; m++) {
+                if (Math.abs(c.w - clusters[m].w) <= SIZE_TOL * clusters[m].w &&
+                    Math.abs(c.h - clusters[m].h) <= SIZE_TOL * clusters[m].h) { cl = clusters[m]; break; }
+            }
+            if (!cl) { cl = { w: c.w, h: c.h, members: [] }; clusters.push(cl); }
+            var dup = false;
+            for (m = 0; m < cl.members.length; m++) {
+                var o = cl.members[m];
+                if (o.page === c.page && overlap(box(c), box(o)) > 0.5 * c.w * c.h) { dup = true; break; }
+            }
+            if (!dup) cl.members.push(c);
+        }
+        for (n = 0; n < clusters.length; n++) {
+            if (clusters[n].members.length >= 2) { best = clusters[n]; break; }
+        }
+        if (!best) return null;
+
+        // Reading order: page, then rows top -> bottom, then left -> right
+        var ms = best.members, ws = [], hs = [], row = 0;
+        ms.sort(function (a, b) { return a.page - b.page || a.y - b.y; });
+        for (n = 0; n < ms.length; n++) {
+            if (n > 0 && (ms[n].page !== ms[n - 1].page || ms[n].y - ms[n - 1].rowTop > ms[n].h / 2)) row++;
+            ms[n].row = row;
+            ms[n].rowTop = (n > 0 && ms[n - 1].row === row) ? ms[n - 1].rowTop : ms[n].y;
+            ws.push(ms[n].w); hs.push(ms[n].h);
+        }
+        ms.sort(function (a, b) { return a.row - b.row || a.x - b.x; });
+        for (n = 0; n < ms.length; n++) {
+            var label = findLabel(ms[n]);
+            frames.push({ page: ms[n].page, x: ms[n].x, y: ms[n].y, w: ms[n].w, h: ms[n].h,
+                name: pad2(n + 1) + (label ? " " + label : "") });
+        }
+        return { w: median(ws), h: median(hs) };
+    }
+
+    function addCand(cands, n, x, y, w, h, pg) {
+        if (w < MIN_FRAME * pg.w || h < MIN_FRAME * pg.h || w > MAX_FRAME * pg.w || h > MAX_FRAME * pg.h) return;
+        cands.push({ page: n, x: x, y: y, w: w, h: h });
+    }
+
+    // Collect frame candidates and texts from one PDF page
+    function scanPdf(file, pageNo, n, cands) {
+        var d, r, m, p, b, w, h;
+        pdfOpts.pageToOpen = pageNo;
+        app.open(file, DocumentColorSpace.RGB);
+        d = findDoc(file);
+        if (!d) throw new Error("Could not open " + file.fsName);
+        try {
+            r = d.artboards[0].artboardRect;
+            if (!pages[n].w) { pages[n].w = r[2] - r[0]; pages[n].h = r[1] - r[3]; }
+            var paths = d.pathItems;
+            for (m = 0; m < paths.length; m++) {
+                p = paths[m];
+                try {
+                    if (p.hidden || !p.closed || p.pathPoints.length !== 4) continue;
+                    if (!p.filled && !p.stroked && !p.clipping) continue;
+                    b = p.geometricBounds; w = b[2] - b[0]; h = b[1] - b[3];
+                    if (Math.abs(Math.abs(p.area) - w * h) > 0.01 * w * h) continue; // a true, unrotated rectangle
+                    addCand(cands, n, b[0] - r[0], r[1] - b[1], w, h, pages[n]);
+                } catch (e) {}
+            }
+            var tfs = d.textFrames;
+            for (m = 0; m < tfs.length; m++) {
+                try {
+                    b = tfs[m].visibleBounds;
+                    pages[n].texts.push({ x: b[0] - r[0], y: r[1] - b[1], w: b[2] - b[0], bottom: r[1] - b[3], text: tfs[m].contents });
+                } catch (e) {}
+            }
+        } finally {
+            d.close(SaveOptions.DONOTSAVECHANGES);
+        }
+    }
+
+    // The text just above a frame's top-left corner, e.g. "0-3 sec"
+    function findLabel(fr) {
+        var ts = pages[fr.page].texts, bestText = "", bestDist = LABEL_DIST + 1, n;
+        for (n = 0; n < ts.length; n++) {
+            var t = ts[n], dist = fr.y - t.bottom; // gap between text bottom and frame top
+            if (dist < -EDGE_TOL || dist > bestDist) continue;
+            if (t.x < fr.x - 10 || t.x > fr.x + fr.w / 2 || t.w > fr.w) continue;
+            var s = t.text.split(/[\r\n]/)[0].replace(/\s+/g, " ").replace(/^ | $/g, "");
+            if (!s) continue;
+            bestText = s; bestDist = dist;
+        }
+        return bestText.replace(/[\\\/:*?"<>|]/g, "-").substr(0, 40);
+    }
+
+    function framesOnPage(n) {
+        var r = [];
+        for (var m = 0; m < frames.length; m++) if (frames[m].page === n) r.push(frames[m]);
+        return r;
+    }
+
+    // ---------- building ----------
+
+    // Place a PDF page scaled by S at its page position, embed it (Illustrator
+    // converts it at its final size, masks included) and trim it to the frames.
+    function placePdf(dstLayer, file, pageNo, page, pf, li) {
+        var p, g, b;
+        pdfOpts.pageToOpen = pageNo;
+        p = dstLayer.placedItems.add();
+        p.file = file;
+        p.resize(S * 100, S * 100);
+        b = p.geometricBounds;
+        p.translate(page.px - b[0], page.py - b[1]);
+        p.embed();
+        g = dstLayer.pageItems[0];
+        if (g.typename !== "GroupItem") { // a page holding a single object
+            var o = owner(g, pf);
+            if (o && o !== "open") o.items.push({ item: g, layer: li, op: 1 });
+            else g.remove();
+            return;
+        }
+        trim(g, pf, li, 1);
+        if (g.clipped) unclip(g);
+        if (g.pageItems.length === 0) g.remove();
+    }
+
+    // Keep each child of container c that belongs to a frame (recording it on
+    // that frame), delete the rest. Groups that cross frame edges are opened.
+    function trim(c, pf, li, op) {
+        for (var k = c.pageItems.length - 1; k >= 0; k--) { // back -> front
+            var it = c.pageItems[k];
+            if (c.clipped && isClipPath(it)) continue;
+            var o = owner(it, pf);
+            if (o === "open") {
+                trim(it, pf, li, op * it.opacity / 100);
+                if (it.clipped) unclip(it);
+                if (it.pageItems.length === 0) it.remove();
+            } else if (o) {
+                o.items.push({ item: it, layer: li, op: op });
+            } else {
+                it.remove();
+            }
+        }
+    }
+
+    // Which frame an item belongs to: the frame that holds it entirely, else
+    // "open" for a group spread over several frames, else the frame holding at
+    // least half of it. null = none (deleted).
+    function owner(it, pf) {
+        var b, n, fr, best = null, bestArea = 0, spans = 0, a, area, tol = EDGE_TOL * S;
+        try { b = it.visibleBounds; } catch (e) { return null; }
+        for (n = 0; n < pf.length; n++) {
+            fr = pf[n].d;
+            if (b[0] >= fr[0] - tol && b[2] <= fr[2] + tol && b[1] <= fr[1] + tol && b[3] >= fr[3] - tol) return pf[n];
+            a = overlap(b, fr);
+            if (a > 0) spans++;
+            if (a > bestArea) { bestArea = a; best = pf[n]; }
+        }
+        if (!spans) return null;
+        if (it.typename === "GroupItem" && it.pageItems.length && (!it.clipped || spans > 1)) return "open";
+        area = (b[2] - b[0]) * (b[1] - b[3]);
+        if (area < 1) { // a line or a point: use its centre
+            var cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+            for (n = 0; n < pf.length; n++) {
+                fr = pf[n].d;
+                if (cx >= fr[0] && cx <= fr[2] && cy <= fr[1] && cy >= fr[3]) return pf[n];
+            }
+            return null;
+        }
+        return bestArea >= INSIDE * area ? best : null;
+    }
+
+    // Turn a clip group into a plain group (its mask spanned several frames)
+    function unclip(g) {
+        var k, cp = null;
+        for (k = 0; k < g.pageItems.length; k++) if (isClipPath(g.pageItems[k])) { cp = g.pageItems[k]; break; }
+        // Only the mask left: Illustrator will not unclip it, so just drop the mask
+        if (g.pageItems.length > 1) g.clipped = false;
+        if (cp) cp.remove();
+    }
+
+    // An InDesign linked file, placed as a link in a clip group, scaled by S
+    function placeLink(dstLayer, seg, page, pf, li) {
+        var fb = seg.frame, ib = seg.image, x = page.px, y = page.py;
+        var fr = owner({ visibleBounds: [x + fb[1] * S, y - fb[0] * S, x + fb[3] * S, y - fb[2] * S], typename: "Link" }, pf);
+        if (!fr) return;
+        var f = new File(seg.file);
+        if (!f.exists) { missing.push(seg.file); return; }
+        var g = dstLayer.groupItems.add();
+        g.name = seg.name;
+        var p = g.placedItems.add();
+        // Crop a placed PDF/AI the way InDesign does (logos are usually cropped
+        // to their content, not to their artboard), or the size is off
+        var boxes = { content: PDFBoxType.PDFBOUNDINGBOX, art: PDFBoxType.PDFARTBOX, crop: PDFBoxType.PDFCROPBOX,
+            trim: PDFBoxType.PDFTRIMBOX, bleed: PDFBoxType.PDFBLEEDBOX, media: PDFBoxType.PDFMEDIABOX };
+        if (seg.crop && boxes[seg.crop]) pdfOpts.pDFCropToBox = boxes[seg.crop];
+        try { p.file = f; } finally { pdfOpts.pDFCropToBox = PDFBoxType.PDFCROPBOX; }
+        p.width = (ib[3] - ib[1]) * S;
+        p.height = (ib[2] - ib[0]) * S;
+        p.position = [x + ib[1] * S, y - ib[0] * S];
+        var clip = g.pathItems.rectangle(y - fb[0] * S, x + fb[1] * S, (fb[3] - fb[1]) * S, (fb[2] - fb[0]) * S);
+        clip.clipping = true;
+        g.clipped = true;
+        if (seg.opacity !== undefined && seg.opacity < 100) g.opacity = seg.opacity;
+        fr.items.push({ item: g, layer: li, op: 1 });
+        linkCount++;
+    }
+
+    // One document per frame. The art is duplicated without being moved (moving
+    // would break its opacity masks); the artboard is put where it lands.
+    function saveFrame(fr) {
+        var doc = app.documents.add(DocumentColorSpace.RGB, abW, abH, 1);
+        var lyr = makeLayers(doc), dx = null, dy = null;
+        for (var m = 0; m < fr.items.length; m++) { // bottom -> top
+            var rec = fr.items[m];
+            var dup = rec.item.duplicate(lyr[rec.layer], ElementPlacement.PLACEATBEGINNING);
+            if (rec.op < 1) dup.opacity = dup.opacity * rec.op;
+            if (dx === null) {
+                var a = rec.item.position, b = dup.position;
+                dx = b[0] - a[0]; dy = b[1] - a[1];
+            }
+        }
+        if (dx !== null) doc.artboards[0].artboardRect = [fr.ab[0] + dx, fr.ab[1] + dy, fr.ab[2] + dx, fr.ab[3] + dy];
+        doc.artboards[0].name = fr.name;
+        finishLayers(doc, lyr);
+        var opts = new IllustratorSaveOptions();
+        opts.pdfCompatible = true;
+        doc.saveAs(new File(outFolder.fsName + "/" + fr.name.replace(/ /, "_") + ".ai"), opts);
+        doc.close(SaveOptions.DONOTSAVECHANGES);
+    }
+
+    // Layers in the same order as layerInfo (top -> bottom)
+    function makeLayers(doc) {
+        var lyr = [], n;
+        doc.layers[0].name = layerInfo[layerInfo.length - 1].name;
+        lyr[layerInfo.length - 1] = doc.layers[0];
+        for (n = layerInfo.length - 2; n >= 0; n--) {
+            lyr[n] = doc.layers.add();
+            lyr[n].name = layerInfo[n].name;
+        }
+        return lyr;
+    }
+
+    // Remove empty layers, then restore the source visibility / lock state
+    function finishLayers(doc, lyr) {
+        for (var n = 0; n < lyr.length; n++) {
+            if (lyr[n].pageItems.length === 0 && lyr[n].layers.length === 0 && doc.layers.length > 1) {
+                lyr[n].remove();
+                continue;
+            }
+            lyr[n].visible = layerInfo[n].visible;
+            lyr[n].locked = layerInfo[n].locked;
+        }
+    }
+
+    // ---------- helpers ----------
+
+    function isClipPath(p) {
+        try {
+            if (p.typename === "PathItem") return p.clipping;
+            if (p.typename === "CompoundPathItem") return p.pathItems.length > 0 && p.pathItems[0].clipping;
+        } catch (e) {}
+        return false;
+    }
+
+    // [left, top, right, bottom] (Y up) of a candidate in page coordinates (Y down)
+    function box(c) { return [c.x, -c.y, c.x + c.w, -(c.y + c.h)]; }
+
+    // Area of the intersection of two [left, top, right, bottom] boxes (Y up)
+    function overlap(a, b) {
+        var w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+        var h = Math.min(a[1], b[1]) - Math.max(a[3], b[3]);
+        return w > 0 && h > 0 ? w * h : 0;
+    }
+
+    function median(v) {
+        v.sort(function (a, b) { return a - b; });
+        return v[Math.floor(v.length / 2)];
+    }
+
+    function pad2(n) { return n < 10 ? "0" + n : String(n); }
+
+    function fmt(v) { return String(Math.round(v * 10) / 10); }
+
+    function findDoc(file) {
+        var want = file.fsName.toLowerCase();
+        for (var n = 0; n < app.documents.length; n++) {
+            var d = app.documents[n];
+            try { if (d.fullName.fsName.toLowerCase() === want) return d; } catch (e) {}
+        }
+        return null;
+    }
+
+    // Number of pages from the PDF's page tree (0 if it cannot be read)
+    function pdfPageCount(file) {
+        var s, re = /\/Type\s*\/Pages\b/g, m, c, max = 0;
+        file.encoding = "BINARY";
+        if (!file.open("r")) return 0;
+        s = file.read();
+        file.close();
+        while ((m = re.exec(s)) !== null) {
+            var win = s.substring(Math.max(0, m.index - 400), m.index + 400);
+            var re2 = /\/Count\s+(\d+)/g;
+            while ((c = re2.exec(win)) !== null) max = Math.max(max, parseInt(c[1], 10));
+        }
+        return max;
+    }
+
+    // Ask which pages hold the storyboard and what to save. Returns { pages,
+    // combined, separate } or false when cancelled.
+    function askOptions(file) {
+        var text = "", useAll = true, wantCombined = true, wantSeparate = true;
+        while (true) {
+            var dlg = new Window("dialog", "Storyboard to frames");
+            dlg.alignChildren = "fill";
+            dlg.add("statictext", undefined, file.displayName + (pdfPages ? "  (" + pdfPages + " pages)" : ""));
+            var pnl = dlg.add("panel", undefined, "Storyboard pages");
+            pnl.alignChildren = "left";
+            pnl.margins = 15;
+            // Radio buttons only exclude each other in the same container
+            var rAll = pnl.add("radiobutton", undefined, "All pages");
+            var grp = pnl.add("group");
+            var rSome = grp.add("radiobutton", undefined, "Pages:");
+            var txt = grp.add("edittext", undefined, text);
+            txt.characters = 22;
+            pnl.add("statictext", undefined, "e.g.  3, 4   or   3-4   or   3 to 4");
+            rAll.value = useAll;
+            rSome.value = !useAll;
+            rAll.onClick = function () { rAll.value = true; rSome.value = false; };
+            rSome.onClick = function () { rSome.value = true; rAll.value = false; txt.active = true; };
+            txt.onChanging = function () { if (txt.text !== "") { rSome.value = true; rAll.value = false; } };
+
+            var outPnl = dlg.add("panel", undefined, "Save as");
+            outPnl.alignChildren = "left";
+            outPnl.margins = 15;
+            var cCombined = outPnl.add("checkbox", undefined, "One .ai with all frames as artboards");
+            var cSeparate = outPnl.add("checkbox", undefined, "One .ai per frame (in a \"_frames\" folder)");
+            cCombined.value = wantCombined;
+            cSeparate.value = wantSeparate;
+
+            var btns = dlg.add("group");
+            btns.alignment = "right";
+            btns.add("button", undefined, "Cancel", { name: "cancel" });
+            btns.add("button", undefined, "OK", { name: "ok" });
+            if (!useAll) txt.active = true;
+
+            if (dlg.show() !== 1) return false;
+            text = txt.text;
+            useAll = rAll.value && !rSome.value;
+            wantCombined = cCombined.value;
+            wantSeparate = cSeparate.value;
+            if (!wantCombined && !wantSeparate) { alert("Choose at least one way to save."); continue; }
+            try {
+                return { pages: useAll ? null : parsePages(text), combined: wantCombined, separate: wantSeparate };
+            } catch (e) { alert(e.message); }
+        }
+    }
+
+    // "3, 4", "3-4", "3 to 4" -> [3, 4] sorted, no duplicates
+    function parsePages(s) {
+        s = s.replace(/[–—]/g, "-").replace(/\s+to\s+/gi, "-").replace(/\s*-\s*/g, "-");
+        var parts = s.split(/[\s,;]+/), seen = {}, list = [];
+        for (var n = 0; n < parts.length; n++) {
+            if (parts[n] === "") continue;
+            var m = /^(\d+)(?:-(\d+))?$/.exec(parts[n]);
+            if (!m) throw new Error("Cannot read \"" + parts[n] + "\".\nUse page numbers and ranges, e.g. 3, 4 or 3-4.");
+            var a = parseInt(m[1], 10), b = m[2] ? parseInt(m[2], 10) : a;
+            if (a > b) { var t = a; a = b; b = t; }
+            if (a < 1) throw new Error("Page numbers start at 1.");
+            for (var p = a; p <= b; p++) if (!seen[p]) { seen[p] = true; list.push(p); }
+        }
+        if (!list.length) throw new Error("Enter at least one page number.");
+        list.sort(function (x, y) { return x - y; });
+        return list;
+    }
+
+    // [1, 2, 3, 5] -> "1-3_5" (with dash "-" and sep "_")
+    function rangesText(list, dash, sep) {
+        var o = [], start = list[0];
+        for (var n = 1; n <= list.length; n++) {
+            if (n < list.length && list[n] === list[n - 1] + 1) continue;
+            o.push(start === list[n - 1] ? String(start) : start + dash + list[n - 1]);
+            start = list[n];
+        }
+        return o.join(sep);
+    }
+
+    function cleanup() {
+        var tmp = Folder.temp.getFiles("stb2ai_" + stamp + "*");
+        for (var n = 0; n < tmp.length; n++) try { tmp[n].remove(); } catch (e) {}
+    }
+})();

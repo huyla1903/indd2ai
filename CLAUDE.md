@@ -1,6 +1,12 @@
 # id2ai
 
-InDesign → Illustrator converter, run from Illustrator. `indd2ai_v8.jsx` is current; `archived/` holds earlier versions for reference only (don't edit them).
+InDesign (or PDF) → Illustrator converter, run from Illustrator. `indd2ai_v10.jsx` is current; `archived/` holds earlier versions for reference only (don't edit them).
+
+`stb2ai_v4.jsx` is current for the sibling tool (named storyboard2ai before v4; all versions were renamed): it splits storyboard pages (PDF or `.indd`) into one artboard per frame, scaled up to a 1080 short edge when smaller. Its `inDesignPart()` is a copy of indd2ai's, so the same rules apply, and a fix to one may be needed in the other. The two scripts are kept separate (different jobs; each stays a single drop-in file), so shared code is kept in sync by hand. It follows the same versioning rule (`stb2ai_vN.jsx`).
+
+Both scripts ask for pages and output in one dialog (`askOptions()`): one .ai with all artboards and/or one .ai per page/frame. Per-page/frame files are made by `duplicate()` without moving, with the artboard moved to where the art lands.
+
+- **Never move or scale art imported from a PDF.** InDesign transparency (gradient feathers, fades) arrives as opacity masks that are not linked to their art, so `translate()`/`resize()` leave the mask behind. `duplicate()` into another document without moving is safe. stb2ai and indd2ai's PDF input place the PDF page already scaled and positioned, `embed()` it, and then only delete items or release clips in place. indd2ai's `.indd` path still copies and moves (known fade issue).
 
 ## Rules
 
@@ -10,7 +16,7 @@ InDesign → Illustrator converter, run from Illustrator. `indd2ai_v8.jsx` is cu
 - Units are points; InDesign's ruler origin is set to the spread origin and bounds are `[top, left, bottom, right]`, while Illustrator uses `[left, top, right, bottom]` with Y up. Watch the conversion.
 - InDesign's `pageItems` (spread, group, `[i]` or `everyItem()`) is **not** in stacking order — it lists items grouped by type. Use `allPageItems` (front → back) filtered to direct children (`kids()` in the script).
 - Page numbers from the user are absolute 1-based page positions.
-- When behavior changes, bump `@version`, `@updated`, add a `@changelog` line, and save as a new `indd2ai_vN.jsx`, moving the previous file to `archived/`.
+- When behavior changes, bump `@version`, `@updated`, add a `@changelog` line, and save as a new `indd2ai_vN.jsx` / `stb2ai_vN.jsx`, moving the previous file to `archived/`. Update the README tables and the test harnesses (`.claude/skills/indd2ai/scripts/run_test.ps1`, `run_stb_test.ps1`) if their anchor lines change.
 
 ## Testing
 

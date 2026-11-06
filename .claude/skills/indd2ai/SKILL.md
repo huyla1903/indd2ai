@@ -1,6 +1,6 @@
 ---
 name: indd2ai
-description: Work on the id2ai InDesign -> Illustrator converter (indd2ai_vN.jsx). Use when converting an .indd to .ai, when a converted .ai looks wrong (stacking order, missing/hidden items, offsets, clipping masks, layers, links), when adding a feature to the script, or when the script fails on someone's machine. Covers how the pipeline works, how to inspect an .indd and test the script end-to-end without dialogs via COM, and the known pitfalls.
+description: Work on the id2ai InDesign/PDF -> Illustrator converter (indd2ai_vN.jsx) and its sibling stb2ai_vN.jsx (storyboard frames -> one 1080 canvas per frame). Use when converting an .indd or PDF to .ai, when splitting a storyboard into frames, when a converted .ai looks wrong (stacking order, missing/hidden items, offsets, clipping masks, layers, links), when adding a feature to the script, or when the script fails on someone's machine. Covers how the pipeline works, how to inspect an .indd and test the script end-to-end without dialogs via COM, and the known pitfalls.
 ---
 
 # indd2ai: InDesign -> Illustrator converter
@@ -13,7 +13,9 @@ before.
 
 ## How the pipeline works
 
-1. **Illustrator** asks for the file and pages, then sends `inDesignPart()` as
+1. **Illustrator** asks for the file, the pages and the output (`askOptions()`: one .ai with all
+   artboards and/or one .ai per page). A PDF skips InDesign: each page is placed on
+   its artboard and embedded. For an .indd it sends `inDesignPart()` as
    source text to InDesign over BridgeTalk. Paths go URI-encoded, so the message
    is plain ASCII.
 2. **InDesign** loops over each page and layer. It splits the items into z-order
@@ -26,7 +28,8 @@ before.
    and duplicates its items, or places the link in a clip group. While copying
    PDFs it releases page-size clip groups that hide nothing. Afterwards it removes
    empty layers, saves the `.ai` next to the `.indd` (`_p1-3` suffix for a partial
-   run), and cleans up the temp files.
+   run) and/or one `.ai` per page in `<name>_pages/` (duplicates without moving, artboard
+   moved to the art), and cleans up the temp files.
 
 ## Testing (do this for every behaviour change)
 
@@ -39,13 +42,17 @@ to the user's files.
 & .\.claude\skills\indd2ai\scripts\dump_indd.ps1 -Indd .\file.indd -Out <scratch>\dump.txt
 
 # Full conversion with no dialogs: newest script, all pages (or -Pages "[2]"),
-# logs layers and remaining clip-group sizes, exports page<N>.png per artboard
+# logs layers and remaining clip-group sizes, exports page<N>.png per artboard.
+# -Indd can be a PDF; -Combined/-Separate "false" switch the outputs off
 & .\.claude\skills\indd2ai\scripts\run_test.ps1 -Indd .\file.indd -OutDir <scratch>\test
 ```
 
+- stb2ai: `& .\.claude\skills\indd2ai\scripts\run_stb_test.ps1 -Source <pdf or indd> -OutDir <scratch>\sb -Pages "[3,4]"`
+  writes the combined `.ai`, the per-frame folder and `frame<N>.png` per artboard into OutDir. Use a new
+  OutDir per run. The PDF sample in `sample/` (pages 3-4, 21 frames) runs in 20-90 s. The harnesses leave the`n  combined document open: close the scratchpad ones afterwards (not the user's).
 - Call the scripts with `&`. `powershell -ExecutionPolicy Bypass` is blocked here.
 - `run_test.ps1` builds a harness by string-replacing exact lines in the script:
-  the `openDialog` call, `askPages(indd)`, the start of the main `try`, and
+  the `openDialog` call, `askOptions(src)`, the start of the main `try`, and
   `target.saveAs(out, saveOpts)`. It throws if a replacement misses. If you
   reword those lines, update the harness too.
 - To check the result, Read the exported `page<N>.png` files and compare them
@@ -82,6 +89,32 @@ to the user's files.
   exported separately and links are placed by script.
 - **BridgeTalk double-escapes string escapes** in the sent source. Keep
   `inDesignPart()` free of backslashes and pass the arguments URI-encoded.
+- **Opacity masks from PDFs are unlinked.** InDesign transparency (gradient feathers, fades)
+  arrives as an opacity mask that does not follow its art: after `translate()` or `resize()`
+  the fade disappears or turns into a solid block. This happens both with `app.open()` and with
+  `placedItems.add()` + `embed()`. `duplicate()` into another document without moving keeps it intact.
+  stb2ai (and indd2ai's PDF input) therefore place each page pre-scaled at its final position, embeds it and only deletes
+  items. Per-frame files are duplicates with the artboard moved to the art (found 2026-11-05).
+  indd2ai (v8 and v9) translates its copies and loses some fades: on the test sample, the 14-15 sec bubble fade is missing (open issue).
+- **Missing InDesign links export as low-res previews.** A link status of `1819109747` (`'lmis'`)
+  means missing. The previews have no transparency, so a negative logo comes out as a white box
+  (2026-11-05, the sample `.indd` links to `/Volumes/<share>/...` on a Mac server). InDesign
+  itself finds links placed next to the `.indd` or in its `Links` folder when it opens the file
+  (they become `LINK_OUT_OF_DATE`, which the scripts accept), so relinking by script adds nothing.
+  Ask for the package's Links folder. Both scripts list missing links in its summary.
+- **A link frame can need InDesign-only settings** (found 2026-11-05, test sample):
+  - Placed .ai/.pdf files have a crop (`graphic.pdfAttributes.pdfCrop`, usually
+    `CROP_CONTENT_VISIBLE_LAYERS`). Illustrator places them by its own `pDFCropToBox`
+    (artboard), and forcing InDesign's size onto that shrinks or squashes the logo. Set the
+    matching `PDFBoxType` (content -> `PDFBOUNDINGBOX`) before `placedItem.file = ...`.
+  - A PSD with layers hidden in Object Layer Options (`graphicLayerOptions.graphicLayers[i].currentVisibility`)
+    or with a clipping path cannot be reproduced on an Illustrator link (a cut-out photo showed
+    its background). stb2ai and indd2ai send such frames through the PDF.
+  - Both fixes are in indd2ai v9+ and stb2ai v3+.
+- Illustrator opens **a different page without an error** when `pageToOpen` is past the end of a
+  PDF. Count the pages yourself (both scripts read `/Type/Pages ... /Count`).
+- Embedded PDF pages at 4x are about 7700 pt wide. Lay the pages out so they stay inside the
+  16383 pt canvas.
 - InDesign file writes fail silently if the folder does not exist.
 - Don't trust `app.documents` / `activeDocument` after `app.open()` of a PDF in
   Illustrator. Find the document by path (`findDoc`).
