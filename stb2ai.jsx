@@ -4,7 +4,7 @@
 @author       La Gia Huy
 @since        2026-11-05
 @updated      2026-11-05
-@ai           ExtendScript (ECMA-262 3rd ed)
+@engine       ExtendScript (ECMA-262 3rd ed)
 @target       Illustrator (+ InDesign via BridgeTalk for .indd input)
 @about        Splits a storyboard into one full-size canvas per frame for motion
               work. Reads a PDF or an InDesign file, finds the storyboard frames

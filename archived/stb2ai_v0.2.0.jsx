@@ -1,10 +1,10 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.3.0
+@version      0.2.0
 @author       La Gia Huy
 @since        2026-11-05
 @updated      2026-11-05
-@ai           ExtendScript (ECMA-262 3rd ed)
+@engine       ExtendScript (ECMA-262 3rd ed)
 @target       Illustrator (+ InDesign via BridgeTalk for .indd input)
 @about        Splits a storyboard into one full-size canvas per frame for motion
               work. Reads a PDF or an InDesign file, finds the storyboard frames
@@ -27,12 +27,6 @@
                      exports their low-res previews (a logo came out as a white
                      box). Frames are never scaled down: a short edge of 1080 or
                      more keeps its size.
-              0.3.0  Linked .ai/.pdf files are cropped like in InDesign (the
-                     logo was too small and squashed). Linked images with a
-                     clipping path or hidden PSD layers (Object Layer Options)
-                     are rendered by InDesign instead of placed as links (a
-                     cut-out photo showed its background). Images are exported
-                     without downsampling.
 */
 #target illustrator
 
@@ -86,7 +80,6 @@
         pdfBase = decodeURI(pdfBase);
         infoUri = decodeURI(infoUri);
         doneUri = decodeURI(doneUri);
-        var savedSampling = null;
         try {
             app.scriptPreferences.userInteractionLevel = UserInteractionLevels.NEVER_INTERACT;
             doc = app.open(new File(inddUri), false);
@@ -135,12 +128,6 @@
             p.pageInformationMarks = false;
             p.optimizePDF = false;
             p.includeSlugWithPDF = false;
-            // Frames are scaled up about 4x, so keep images at full resolution.
-            // These are InDesign's own export settings: restored at the end.
-            savedSampling = [p.colorBitmapSampling, p.grayscaleBitmapSampling, p.monochromeBitmapSampling];
-            p.colorBitmapSampling = Sampling.NONE;
-            p.grayscaleBitmapSampling = Sampling.NONE;
-            p.monochromeBitmapSampling = Sampling.NONE;
 
             var origVis = {};
             var fileNo = 0;
@@ -213,34 +200,8 @@
                     if (g.absoluteRotationAngle !== 0 || g.absoluteShearAngle !== 0) return false;
                     if (g.absoluteFlip !== Flip.NONE) return false;
                     if (it.paths.length !== 1 || it.paths[0].pathPoints.length !== 4) return false;
-                    // InDesign-only image settings Illustrator cannot reproduce on a
-                    // link: a clipping path, or layers of the PSD/AI switched off in
-                    // Object Layer Options. Such frames go through the PDF instead.
-                    try { if (g.clippingPath.clippingType !== ClippingPathType.NONE) return false; } catch (e) {}
-                    try { if (hasHiddenLayer(g.graphicLayerOptions.graphicLayers)) return false; } catch (e) {}
                     return true;
                 } catch (e) { return false; }
-            }
-
-            function hasHiddenLayer(gl) {
-                for (var a = 0; a < gl.length; a++) {
-                    if (!gl[a].currentVisibility) return true;
-                    try { if (hasHiddenLayer(gl[a].graphicLayers)) return true; } catch (e) {}
-                }
-                return false;
-            }
-
-            // How InDesign crops a placed PDF/AI, so Illustrator can place it the same way
-            function cropOf(g) {
-                try {
-                    var c = g.pdfAttributes.pdfCrop;
-                    if (c === PDFCrop.CROP_ART) return "art";
-                    if (c === PDFCrop.CROP_PDF) return "crop";
-                    if (c === PDFCrop.CROP_TRIM) return "trim";
-                    if (c === PDFCrop.CROP_BLEED) return "bleed";
-                    if (c === PDFCrop.CROP_MEDIA) return "media";
-                    return "content";
-                } catch (e) { return ""; }
             }
 
             function rel(b, pb) { return [b[0] - pb[0], b[1] - pb[1], b[2] - pb[0], b[3] - pb[1]]; }
@@ -288,8 +249,7 @@
                                 name: it.name || g.itemLink.name,
                                 frame: rel(it.geometricBounds, pb),
                                 image: rel(g.geometricBounds, pb),
-                                opacity: it.transparencySettings.blendingSettings.opacity,
-                                crop: cropOf(g)
+                                opacity: it.transparencySettings.blendingSettings.opacity
                             });
                             cur = null;
                         } else {
@@ -323,14 +283,6 @@
             f.open("w"); f.write(manifest.toSource()); f.close();
         } catch (e) {
             result = "ERR: " + e + (e.line ? " (line " + e.line + ")" : "");
-        }
-        if (savedSampling) {
-            try {
-                var ps = app.pdfExportPreferences;
-                ps.colorBitmapSampling = savedSampling[0];
-                ps.grayscaleBitmapSampling = savedSampling[1];
-                ps.monochromeBitmapSampling = savedSampling[2];
-            } catch (e3) {}
         }
         try { if (doc) doc.close(SaveOptions.NO); } catch (e2) {}
         var d = new File(doneUri);
@@ -722,12 +674,7 @@
         var g = dstLayer.groupItems.add();
         g.name = seg.name;
         var p = g.placedItems.add();
-        // Crop a placed PDF/AI the way InDesign does (logos are usually cropped
-        // to their content, not to their artboard), or the size is off
-        var boxes = { content: PDFBoxType.PDFBOUNDINGBOX, art: PDFBoxType.PDFARTBOX, crop: PDFBoxType.PDFCROPBOX,
-            trim: PDFBoxType.PDFTRIMBOX, bleed: PDFBoxType.PDFBLEEDBOX, media: PDFBoxType.PDFMEDIABOX };
-        if (seg.crop && boxes[seg.crop]) pdfOpts.pDFCropToBox = boxes[seg.crop];
-        try { p.file = f; } finally { pdfOpts.pDFCropToBox = PDFBoxType.PDFCROPBOX; }
+        p.file = f;
         p.width = (ib[3] - ib[1]) * S;
         p.height = (ib[2] - ib[0]) * S;
         p.position = [x + ib[1] * S, y - ib[0] * S];

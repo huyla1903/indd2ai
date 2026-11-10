@@ -1,3 +1,12 @@
+# @title        indd2ai test harness
+# @version      0.1.0
+# @author       La Gia Huy
+# @since        2026-11-10
+# @updated      2026-11-10
+# @engine       Windows PowerShell 5.1
+# @target       Windows; Illustrator + InDesign (COM)
+# @about        Runs indd2ai.jsx end-to-end in Illustrator without dialogs and exports the artboards as PNG.
+#
 # Run the current converter end-to-end in Illustrator without dialogs.
 # Builds a harness copy of the script (fixed input file, page list, output path,
 # alert() -> log file), runs it via COM, then exports every artboard as PNG and
@@ -6,7 +15,7 @@
 #   .\run_test.ps1 -Indd "C:\path\file.indd" -OutDir "C:\scratch"
 #   .\run_test.ps1 -Indd ... -OutDir ... -Pages "[1,3]"   # absolute 1-based pages
 #   -Indd can also be a PDF. -Separate "false" skips the one-file-per-page output.
-#   Works with indd2ai_v0.10 and later (0.9 and older had a different dialog).
+#   Works with indd2ai 0.10.0 and later (0.9 and older had a different dialog).
 #
 # Never writes next to the .indd, so the user's own .ai is not overwritten.
 param(
@@ -20,8 +29,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Script) {
-    $Script = Get-ChildItem "$repo\indd2ai_v*.jsx" |
-        Sort-Object { [version]($_.BaseName -replace '^.*_v', '') } | Select-Object -Last 1 -ExpandProperty FullName
+    $Script = Join-Path $repo "indd2ai.jsx"
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $od = (Resolve-Path $OutDir).Path.Replace('\', '/')

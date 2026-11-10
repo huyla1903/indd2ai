@@ -1,3 +1,12 @@
+# @title        Dump InDesign structure
+# @version      0.1.0
+# @author       La Gia Huy
+# @since        2026-10-27
+# @updated      2026-10-27
+# @engine       Windows PowerShell 5.1
+# @target       Windows; InDesign (COM)
+# @about        Lists an .indd's layers and items in stacking order via InDesign COM (read-only).
+#
 # Dump an .indd's structure via InDesign COM (read-only: opened without a
 # window, closed without saving). Lists layers, then every spread's items in
 # true stacking order (front -> back, from allPageItems) with type, id, layer,

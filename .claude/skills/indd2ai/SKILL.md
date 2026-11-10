@@ -1,11 +1,11 @@
 ---
 name: indd2ai
-description: Work on the id2ai InDesign/PDF -> Illustrator converter (indd2ai_v0.N.jsx) and its sibling stb2ai_v0.N.jsx (storyboard frames -> one 1080 canvas per frame). Use when converting an .indd or PDF to .ai, when splitting a storyboard into frames, when a converted .ai looks wrong (stacking order, missing/hidden items, offsets, clipping masks, layers, links), when adding a feature to the script, or when the script fails on someone's machine. Covers how the pipeline works, how to inspect an .indd and test the script end-to-end without dialogs via COM, and the known pitfalls.
+description: Work on the indd2ai InDesign/PDF -> Illustrator converter (indd2ai.jsx) and its sibling stb2ai.jsx (storyboard frames -> one 1080 canvas per frame). Use when converting an .indd or PDF to .ai, when splitting a storyboard into frames, when a converted .ai looks wrong (stacking order, missing/hidden items, offsets, clipping masks, layers, links), when adding a feature to the script, or when the script fails on someone's machine. Covers how the pipeline works, how to inspect an .indd and test the script end-to-end without dialogs via COM, and the known pitfalls.
 ---
 
 # indd2ai: InDesign -> Illustrator converter
 
-The current script is the highest-numbered `indd2ai_v0.N.jsx` in the repo root. Read
+The current script is `indd2ai.jsx` in the repo root (version in its `@version` header). Read
 `CLAUDE.md` first: it has the coding rules (ES3, a self-contained `inDesignPart()`
 with no backslashes, coordinate conventions, temp-file cleanup, how to version).
 This skill covers how the script works, how to test it, and what has gone wrong
@@ -41,7 +41,7 @@ to the user's files.
 # Structure of an .indd: layers, items front -> back, links, text, opacity
 & .\.claude\skills\indd2ai\scripts\dump_indd.ps1 -Indd .\file.indd -Out <scratch>\dump.txt
 
-# Full conversion with no dialogs: newest script, all pages (or -Pages "[2]"),
+# Full conversion with no dialogs: indd2ai.jsx, all pages (or -Pages "[2]"),
 # logs layers and remaining clip-group sizes, exports page<N>.png per artboard.
 # -Indd can be a PDF; -Combined/-Separate "false" switch the outputs off
 & .\.claude\skills\indd2ai\scripts\run_test.ps1 -Indd .\file.indd -OutDir <scratch>\test
@@ -134,9 +134,9 @@ or nothing at all. Then check these likely causes:
 ## Releasing a change
 
 Follow CLAUDE.md:
-- copy to `indd2ai_v0.(N+1).jsx` and move the old file into `archived/`
+- copy the current file to `archived/indd2ai_v0.x.y.jsx` (its old version), then
+  edit `indd2ai.jsx` in place
 - bump `@version` and `@updated`, and add a `@changelog` line
-- update the README versions table and usage filename, and the current-file
-  name in CLAUDE.md
+- update the README versions table
 
-`git` is not on PATH in this shell, so the move is a plain file move.
+`git` is not on PATH in this shell, so the copy is a plain file copy.

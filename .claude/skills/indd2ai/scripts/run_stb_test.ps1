@@ -1,3 +1,12 @@
+# @title        stb2ai test harness
+# @version      0.1.0
+# @author       La Gia Huy
+# @since        2026-11-10
+# @updated      2026-11-10
+# @engine       Windows PowerShell 5.1
+# @target       Windows; Illustrator + InDesign (COM)
+# @about        Runs stb2ai.jsx end-to-end in Illustrator without dialogs and exports the frames as PNG.
+#
 # Run the current stb2ai script end-to-end in Illustrator without dialogs.
 # Builds a harness copy (fixed input file and pages, output into OutDir, alert()
 # -> log file), runs it via COM, then exports every artboard of the combined
@@ -5,7 +14,7 @@
 #
 #   & .\run_stb_test.ps1 -Source "C:\path\board.pdf" -OutDir "C:\scratch" -Pages "[3,4]"
 #   (-Source can also be an .indd; -Pages "null" = all pages; -Separate "false" skips the per-frame files)
-#   Works with stb2ai_v0.4 and later.
+#   Works with stb2ai 0.4.0 and later.
 #
 # Never writes next to the source, so the user's own output is not overwritten.
 param(
@@ -19,8 +28,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Script) {
-    $Script = Get-ChildItem "$repo\stb2ai_v*.jsx" |
-        Sort-Object { [version]($_.BaseName -replace '^.*_v', '') } | Select-Object -Last 1 -ExpandProperty FullName
+    $Script = Join-Path $repo "stb2ai.jsx"
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $od = (Resolve-Path $OutDir).Path.Replace('\', '/')
