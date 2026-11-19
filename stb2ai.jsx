@@ -1,17 +1,18 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.4.0
+@version      0.5.0
 @author       La Gia Huy
 @since        2026-11-05
-@updated      2026-11-05
+@updated      2026-11-19
 @engine       ExtendScript (ECMA-262 3rd ed)
 @target       Illustrator (+ InDesign via BridgeTalk for .indd input)
 @about        Splits a storyboard into one full-size canvas per frame for motion
               work. Reads a PDF or an InDesign file, finds the storyboard frames
-              (the largest rectangles of one repeated size) on the chosen pages,
+              (the largest rectangles of one repeated size on each chosen page),
               and gives each frame its own artboard. Frames with a short edge
-              below 1080 are scaled up to 1080 (e.g. 4:5 frames -> 1080 x 1350;
-              the long edge stays within 1920); larger frames keep their size.
+              below 1080 are scaled up to exactly 1080 (e.g. 4:5 frames ->
+              1080 x 1350); the long edge follows the frame and may go a little
+              past 1920 (trim it in production); larger frames keep their size.
               Everything outside the frames (timings, captions, page
               header) is left out; objects that stick out of a frame are kept
               whole, as in indd2ai. Saves next to the source (either or both):
@@ -35,13 +36,20 @@
                      without downsampling.
               0.4.0  Renamed from storyboard2ai to stb2ai. Output choice: one .ai
                      with all frames as artboards and/or one .ai per frame.
+              0.5.0  Frames are found per page: pages with a different frame
+                     size (4:5 on one page, 9:16 on another) were left out, as
+                     only the largest size across all pages was kept. Each page
+                     gets its own scale and artboard size. The short edge is
+                     always 1080 (no 1920 cap on the long edge any more: a frame
+                     a hair taller than 9:16 gave 1079 x 1920; now 1080 x 1921,
+                     to trim in production). Artboard sizes are rounded down so
+                     the art always fills them.
 */
 #target illustrator
 
 (function () {
     var TIMEOUT_SEC = 1800;        // max wait for the InDesign export
     var SHORT_EDGE = 1080;         // smaller frames are scaled up to this short edge
-    var LONG_EDGE_MAX = 1920;      // output long edge limit
     var PAGE_GAP = 400;            // pt between storyboard pages in the combined file
     var CANVAS = 16000;            // usable part of Illustrator's canvas (16383 pt)
     var MIN_FRAME = 0.08;          // a frame is at least 8% of the page width and height...
@@ -407,35 +415,30 @@
     var baseName = src.fsName.replace(/\.[^.\\\/]+$/, "");
     var out = new File(baseName + suffix + ".ai");
     var outFolder = new Folder(baseName + suffix);
-    var abW, abH, S, i;
+    var S, i; // S: scale of the page being worked on (each page has its own)
 
     try {
         if (!pages.length || !layerInfo.length) throw new Error("No pages or layers to convert.");
         pdfOpts.pDFCropToBox = PDFBoxType.PDFCROPBOX;
 
-        // 2a. Frames: the largest rectangles of one repeated size
-        var size = findFrames();
-        if (!size) {
+        // 2a. Frames: per page, the largest rectangles of one repeated size.
+        // Each page gets its own scale, so pages with different frame sizes
+        // (e.g. 4:5 on one page, 9:16 on another) all come out
+        var sizes = findFrames();
+        if (!sizes) {
             throw new Error("No storyboard frames found on the chosen pages.\n" +
                 "Frames are found as same-size rectangles that appear at least twice.");
         }
-        // Artboard: small frames are scaled up to a short edge of 1080 (long edge
-        // at most 1920); frames that are already that big keep their size
-        S = SHORT_EDGE / Math.min(size.w, size.h);
-        if (Math.max(size.w, size.h) * S > LONG_EDGE_MAX) S = LONG_EDGE_MAX / Math.max(size.w, size.h);
-        if (S < 1) S = 1;
-        abW = Math.round(size.w * S);
-        abH = Math.round(size.h * S);
 
-        // 2b. Combined document: the chosen pages scaled by S, in a grid, with an
-        // artboard on every frame
+        // 2b. Combined document: each chosen page scaled by its S, in a grid,
+        // with an artboard on every frame
         step = "laying out the combined document";
         var used = [], cellW = 0, cellH = 0;
         for (i = 0; i < pages.length; i++) {
             if (!framesOnPage(i).length) { noFramePages.push(pages[i].number); continue; }
             used.push(i);
-            cellW = Math.max(cellW, pages[i].w * S);
-            cellH = Math.max(cellH, pages[i].h * S);
+            cellW = Math.max(cellW, pages[i].w * pages[i].S);
+            cellH = Math.max(cellH, pages[i].h * pages[i].S);
         }
         // The most compact grid that fits on the canvas
         var cols = 0, rows = 0, bestSide = Infinity;
@@ -448,7 +451,7 @@
             throw new Error(used.length + " storyboard pages scaled to full size (" + Math.round(cellW) + " x " +
                 Math.round(cellH) + " pt each) do not fit on Illustrator's canvas.\nRun the script for fewer pages at a time.");
         }
-        combined = app.documents.add(DocumentColorSpace.RGB, abW, abH, 1);
+        combined = app.documents.add(DocumentColorSpace.RGB, frames[0].abW, frames[0].abH, 1);
         outLayers = makeLayers(combined);
         var r0 = combined.artboards[0].artboardRect;
         var left0 = (r0[0] + r0[2]) / 2 - (cols * (cellW + PAGE_GAP) - PAGE_GAP) / 2;
@@ -459,10 +462,12 @@
         }
         for (i = 0; i < frames.length; i++) {
             var f = frames[i], pg = pages[f.page];
+            S = pg.S;
             // frame on the scaled page, and the artboard centred on it
             f.d = [pg.px + f.x * S, pg.py - f.y * S, pg.px + (f.x + f.w) * S, pg.py - (f.y + f.h) * S];
-            var ax = Math.round((f.d[0] + f.d[2] - abW) / 2), ay = Math.round((f.d[1] + f.d[3] + abH) / 2);
-            f.ab = [ax, ay, ax + abW, ay - abH];
+            // not rounded: a rounded position could leave a sub-pixel gap at an edge
+            var ax = (f.d[0] + f.d[2] - f.abW) / 2, ay = (f.d[1] + f.d[3] + f.abH) / 2;
+            f.ab = [ax, ay, ax + f.abW, ay - f.abH];
             var ab = i === 0 ? combined.artboards[0] : combined.artboards.add(f.ab);
             ab.artboardRect = f.ab;
             ab.name = f.name;
@@ -472,6 +477,7 @@
         // 2c. Place, embed and trim each page, layer by layer, bottom -> top
         for (i = 0; i < used.length; i++) {
             var page = pages[used[i]], pf = framesOnPage(used[i]);
+            S = page.S;
             for (var li = layerInfo.length - 1; li >= 0; li--) {
                 var segs = page.layers[li];
                 step = "page " + page.number + ", layer \"" + layerInfo[li].name + "\"";
@@ -506,8 +512,8 @@
             combined = null;
         }
 
-        alert("Found " + frames.length + " frame(s) of " + fmt(size.w) + " x " + fmt(size.h) + " pt" +
-            " -> artboards of " + abW + " x " + abH + ".\n\nSaved:\n" + saved.join("\n") +
+        alert("Found " + frames.length + " frame(s):\n" + sizes.join("\n") +
+            "\n\nSaved:\n" + saved.join("\n") +
             (linkCount ? "\n\n" + linkCount + " linked file(s) kept as links." : "") +
             (previewLinks.length ? "\n\nLINKS MISSING - InDesign used its low-res previews for these, so they may " +
                 "look wrong (e.g. a logo on a white box):\n" + previewLinks.join("\n") +
@@ -528,8 +534,9 @@
 
     // Open each page's PDF artwork, collect rectangles and texts (page
     // coordinates: x right, y down, from the page's top-left), group the
-    // rectangles by size and keep the largest size that occurs at least twice.
-    // Fills frames[] in reading order and returns the typical frame size.
+    // rectangles by size and keep, per page, the largest size that occurs at
+    // least twice. Fills frames[] in reading order, sets each page's scale S
+    // and artboard size, and returns one summary line per page (null = none).
     function findFrames() {
         var cands = [], clusters = [], n, m, li, s, c, cl, best = null;
         for (n = 0; n < pages.length; n++) {
@@ -564,27 +571,56 @@
             }
             if (!dup) cl.members.push(c);
         }
-        for (n = 0; n < clusters.length; n++) {
-            if (clusters[n].members.length >= 2) { best = clusters[n]; break; }
+        // Clusters are ordered largest first. Per page: the largest size that
+        // occurs at least twice on that page; else the largest size repeated
+        // across the pages that this page has one of (a page with one frame).
+        var ms = [], sizes = [], row = 0, pass, on;
+        for (n = 0; n < pages.length; n++) {
+            best = null;
+            for (pass = 0; pass < 2 && !best; pass++) {
+                for (m = 0; m < clusters.length; m++) {
+                    on = membersOn(clusters[m], n);
+                    if (on.length >= 2 || (pass === 1 && on.length && clusters[m].members.length >= 2)) { best = on; break; }
+                }
+            }
+            if (!best) continue;
+            var ws = [], hs = [];
+            for (m = 0; m < best.length; m++) { ms.push(best[m]); ws.push(best[m].w); hs.push(best[m].h); }
+            // Artboard: small frames are scaled up to a short edge of exactly 1080;
+            // the long edge follows the frame's shape and may go past 1920 (cut
+            // off in production). Frames that are already that big keep their
+            // size. Rounded down, so the art always fills the artboard (no empty
+            // sliver at an edge); +0.01 guards against 1079.9999.
+            var w = median(ws), h = median(hs), k = SHORT_EDGE / Math.min(w, h);
+            if (k < 1) k = 1;
+            pages[n].S = k;
+            pages[n].abW = Math.floor(w * k + 0.01);
+            pages[n].abH = Math.floor(h * k + 0.01);
+            sizes.push("page " + pages[n].number + ": " + best.length + " x " + fmt(w) + " x " + fmt(h) +
+                " pt -> artboards of " + pages[n].abW + " x " + pages[n].abH);
         }
-        if (!best) return null;
+        if (!ms.length) return null;
 
         // Reading order: page, then rows top -> bottom, then left -> right
-        var ms = best.members, ws = [], hs = [], row = 0;
         ms.sort(function (a, b) { return a.page - b.page || a.y - b.y; });
         for (n = 0; n < ms.length; n++) {
             if (n > 0 && (ms[n].page !== ms[n - 1].page || ms[n].y - ms[n - 1].rowTop > ms[n].h / 2)) row++;
             ms[n].row = row;
             ms[n].rowTop = (n > 0 && ms[n - 1].row === row) ? ms[n - 1].rowTop : ms[n].y;
-            ws.push(ms[n].w); hs.push(ms[n].h);
         }
         ms.sort(function (a, b) { return a.row - b.row || a.x - b.x; });
         for (n = 0; n < ms.length; n++) {
-            var label = findLabel(ms[n]);
+            var label = findLabel(ms[n]), pg = pages[ms[n].page];
             frames.push({ page: ms[n].page, x: ms[n].x, y: ms[n].y, w: ms[n].w, h: ms[n].h,
-                name: pad2(n + 1) + (label ? " " + label : "") });
+                abW: pg.abW, abH: pg.abH, name: pad2(n + 1) + (label ? " " + label : "") });
         }
-        return { w: median(ws), h: median(hs) };
+        return sizes;
+    }
+
+    function membersOn(cl, n) {
+        var r = [];
+        for (var m = 0; m < cl.members.length; m++) if (cl.members[m].page === n) r.push(cl.members[m]);
+        return r;
     }
 
     function addCand(cands, n, x, y, w, h, pg) {
@@ -755,7 +791,7 @@
     // One document per frame. The art is duplicated without being moved (moving
     // would break its opacity masks); the artboard is put where it lands.
     function saveFrame(fr) {
-        var doc = app.documents.add(DocumentColorSpace.RGB, abW, abH, 1);
+        var doc = app.documents.add(DocumentColorSpace.RGB, fr.abW, fr.abH, 1);
         var lyr = makeLayers(doc), dx = null, dy = null;
         for (var m = 0; m < fr.items.length; m++) { // bottom -> top
             var rec = fr.items[m];

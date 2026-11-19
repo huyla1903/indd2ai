@@ -101,7 +101,8 @@ Both scripts are pre-release, so versions are 0.x.y. The current version is in t
 | 0.1 | `archived/stb2ai_v0.1.0.jsx` | First version (named storyboard2ai until 0.3). |
 | 0.2 | `archived/stb2ai_v0.2.0.jsx` | Missing InDesign links are reported; frames are only scaled up, never down. |
 | 0.3 | `archived/stb2ai_v0.3.0.jsx` | Linked .ai/.pdf cropped like in InDesign (logo size); images with hidden PSD layers or a clipping path rendered by InDesign; no image downsampling. |
-| 0.4 | `stb2ai.jsx` | Renamed to stb2ai; save one .ai with all frames and/or one .ai per frame. **Current.** |
+| 0.4 | `archived/stb2ai_v0.4.0.jsx` | Renamed to stb2ai; save one .ai with all frames and/or one .ai per frame. |
+| 0.5 | `stb2ai.jsx` | Frames found per page (pages with a different frame size are no longer dropped); short edge always exactly 1080, long edge may pass 1920. **Current.** |
 
 See [CLAUDE.md](CLAUDE.md) for implementation notes and coding rules.
 
