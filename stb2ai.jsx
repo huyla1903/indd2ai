@@ -1,15 +1,16 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.5.0
+@version      0.6.0
 @author       La Gia Huy
 @since        2026-11-05
-@updated      2026-11-19
+@updated      2026-11-26
 @engine       ExtendScript (ECMA-262 3rd ed)
 @target       Illustrator (+ InDesign via BridgeTalk for .indd input)
 @about        Splits a storyboard into one full-size canvas per frame for motion
               work. Reads a PDF or an InDesign file, finds the storyboard frames
-              (the largest rectangles of one repeated size on each chosen page),
-              and gives each frame its own artboard. Frames with a short edge
+              (rectangles of a repeated size on each chosen page; a page can
+              hold several sizes, e.g. banners and squares), and gives each
+              frame its own artboard. Frames with a short edge
               below 1080 are scaled up to exactly 1080 (e.g. 4:5 frames ->
               1080 x 1350); the long edge follows the frame and may go a little
               past 1920 (trim it in production); larger frames keep their size.
@@ -44,6 +45,17 @@
                      a hair taller than 9:16 gave 1079 x 1920; now 1080 x 1921,
                      to trim in production). Artboard sizes are rounded down so
                      the art always fills them.
+              0.6.0  Every repeated frame size on a page is kept, each at its own
+                     scale (only the largest was: the squares under a row of
+                     banners were left out). Same-size rectangles that overlap
+                     each other (photo masks wider than their frame) or a kept
+                     frame (images inside frames) are not frames; the sizes
+                     covering the most page area are kept first (2 large shadow
+                     boxes hid 18 squares). Very flat
+                     frames (e.g. 630 x 122 pt web banners on a 1920 pt page) no
+                     longer stop the script ("do not fit on Illustrator's
+                     canvas"): the scale is capped so the page fits, and the
+                     summary says the short edge came out below 1080.
 */
 #target illustrator
 
@@ -430,35 +442,33 @@
                 "Frames are found as same-size rectangles that appear at least twice.");
         }
 
-        // 2b. Combined document: each chosen page scaled by its S, in a grid,
-        // with an artboard on every frame
+        // 2b. Combined document: each cell (a page at the scale of one of its
+        // frame sizes) in rows, with an artboard on every frame
         step = "laying out the combined document";
-        var used = [], cellW = 0, cellH = 0;
+        var used = [], seenNoFrame = {};
         for (i = 0; i < pages.length; i++) {
-            if (!framesOnPage(i).length) { noFramePages.push(pages[i].number); continue; }
-            used.push(i);
-            cellW = Math.max(cellW, pages[i].w * pages[i].S);
-            cellH = Math.max(cellH, pages[i].h * pages[i].S);
+            if (framesOnPage(i).length) used.push(i);
+            else if (!seenNoFrame[pages[i].number]) { seenNoFrame[pages[i].number] = true; noFramePages.push(pages[i].number); }
         }
-        // The most compact grid that fits on the canvas
-        var cols = 0, rows = 0, bestSide = Infinity;
-        for (var c = 1; c <= used.length; c++) {
-            var rr = Math.ceil(used.length / c);
-            var side = Math.max(c * (cellW + PAGE_GAP) - PAGE_GAP, rr * (cellH + PAGE_GAP) - PAGE_GAP);
-            if (side <= CANVAS && side < bestSide) { bestSide = side; cols = c; rows = rr; }
+        // The most compact layout that fits on the canvas (at most cap cells a row)
+        var lay = null;
+        for (var cap = 1; cap <= used.length; cap++) {
+            var l = shelf(used, cap);
+            if (l && (!lay || Math.max(l.w, l.h) < Math.max(lay.w, lay.h))) lay = l;
         }
-        if (!cols) {
-            throw new Error(used.length + " storyboard pages scaled to full size (" + Math.round(cellW) + " x " +
-                Math.round(cellH) + " pt each) do not fit on Illustrator's canvas.\nRun the script for fewer pages at a time.");
+        if (!lay) {
+            throw new Error(used.length + " storyboard pages / frame sizes scaled to full size do not fit together " +
+                "on Illustrator's canvas:\n" + sizes.join("\n") +
+                "\nRun the script for fewer pages at a time (pages with small frames one by one).");
         }
         combined = app.documents.add(DocumentColorSpace.RGB, frames[0].abW, frames[0].abH, 1);
         outLayers = makeLayers(combined);
         var r0 = combined.artboards[0].artboardRect;
-        var left0 = (r0[0] + r0[2]) / 2 - (cols * (cellW + PAGE_GAP) - PAGE_GAP) / 2;
-        var top0 = (r0[1] + r0[3]) / 2 + (rows * (cellH + PAGE_GAP) - PAGE_GAP) / 2;
+        var left0 = (r0[0] + r0[2]) / 2 - lay.w / 2;
+        var top0 = (r0[1] + r0[3]) / 2 + lay.h / 2;
         for (i = 0; i < used.length; i++) {
-            pages[used[i]].px = left0 + (i % cols) * (cellW + PAGE_GAP);
-            pages[used[i]].py = top0 - Math.floor(i / cols) * (cellH + PAGE_GAP);
+            pages[used[i]].px = left0 + lay.pos[i][0];
+            pages[used[i]].py = top0 - lay.pos[i][1];
         }
         for (i = 0; i < frames.length; i++) {
             var f = frames[i], pg = pages[f.page];
@@ -571,33 +581,38 @@
             }
             if (!dup) cl.members.push(c);
         }
-        // Clusters are ordered largest first. Per page: the largest size that
-        // occurs at least twice on that page; else the largest size repeated
-        // across the pages that this page has one of (a page with one frame).
-        var ms = [], sizes = [], row = 0, pass, on;
+        // Per page, every size that occurs at least twice on that page (e.g.
+        // banners and squares), unless its rectangles overlap each other (photo
+        // masks wider than their frame) or a kept frame (images inside the
+        // frames, a shadow box behind one column). Sizes covering the most page
+        // area win (18 squares beat 2 larger boxes). A page with none: the
+        // largest size repeated across the pages that it has one of.
+        var ms = [], sizes = [], cells = [], row = 0, on, kept, g, cell, groups;
         for (n = 0; n < pages.length; n++) {
-            best = null;
-            for (pass = 0; pass < 2 && !best; pass++) {
-                for (m = 0; m < clusters.length; m++) {
-                    on = membersOn(clusters[m], n);
-                    if (on.length >= 2 || (pass === 1 && on.length && clusters[m].members.length >= 2)) { best = on; break; }
-                }
+            kept = [];
+            groups = [];
+            for (m = 0; m < clusters.length; m++) {
+                on = membersOn(clusters[m], n);
+                if (on.length >= 2 && !clashes(on, on)) groups.push({ on: on, cover: on.length * clusters[m].w * clusters[m].h });
             }
-            if (!best) continue;
-            var ws = [], hs = [];
-            for (m = 0; m < best.length; m++) { ms.push(best[m]); ws.push(best[m].w); hs.push(best[m].h); }
-            // Artboard: small frames are scaled up to a short edge of exactly 1080;
-            // the long edge follows the frame's shape and may go past 1920 (cut
-            // off in production). Frames that are already that big keep their
-            // size. Rounded down, so the art always fills the artboard (no empty
-            // sliver at an edge); +0.01 guards against 1079.9999.
-            var w = median(ws), h = median(hs), k = SHORT_EDGE / Math.min(w, h);
-            if (k < 1) k = 1;
-            pages[n].S = k;
-            pages[n].abW = Math.floor(w * k + 0.01);
-            pages[n].abH = Math.floor(h * k + 0.01);
-            sizes.push("page " + pages[n].number + ": " + best.length + " x " + fmt(w) + " x " + fmt(h) +
-                " pt -> artboards of " + pages[n].abW + " x " + pages[n].abH);
+            groups.sort(function (a, b) { return b.cover - a.cover; });
+            for (m = 0; m < groups.length; m++) if (!clashesKept(groups[m].on, kept)) kept.push(groups[m].on);
+            for (m = 0; m < clusters.length && !kept.length; m++) {
+                on = membersOn(clusters[m], n);
+                if (on.length && clusters[m].members.length >= 2 && !clashes(on, on)) kept.push(on);
+            }
+            // One cell per kept size: the page is placed once per cell, at that
+            // size's scale, so every size gets its own short edge of 1080
+            if (!kept.length) { cells.push(makeCell(pages[n])); continue; }
+            for (g = 0; g < kept.length; g++) {
+                best = kept[g];
+                cell = makeCell(pages[n]);
+                var ws = [], hs = [];
+                for (m = 0; m < best.length; m++) { best[m].cell = cells.length; ms.push(best[m]); ws.push(best[m].w); hs.push(best[m].h); }
+                cells.push(cell);
+                setScale(cell, best.length, median(ws), median(hs));
+                sizes.push(cell.summary);
+            }
         }
         if (!ms.length) return null;
 
@@ -610,11 +625,57 @@
         }
         ms.sort(function (a, b) { return a.row - b.row || a.x - b.x; });
         for (n = 0; n < ms.length; n++) {
-            var label = findLabel(ms[n]), pg = pages[ms[n].page];
-            frames.push({ page: ms[n].page, x: ms[n].x, y: ms[n].y, w: ms[n].w, h: ms[n].h,
+            var label = findLabel(ms[n]), pg = cells[ms[n].cell];
+            frames.push({ page: ms[n].cell, x: ms[n].x, y: ms[n].y, w: ms[n].w, h: ms[n].h,
                 abW: pg.abW, abH: pg.abH, name: pad2(n + 1) + (label ? " " + label : "") });
         }
+        pages = cells; // from here on, frames[].page is a cell index
         return sizes;
+    }
+
+    // A copy of a page entry, to be placed at its own scale
+    function makeCell(p) {
+        return { number: p.number, w: p.w, h: p.h, layers: p.layers, texts: p.texts };
+    }
+
+    // Scale and artboard size of a cell holding count frames of w x h pt
+    function setScale(cell, count, w, h) {
+        // Artboard: small frames are scaled up to a short edge of exactly 1080;
+        // the long edge follows the frame's shape and may go past 1920 (cut
+        // off in production). Frames that are already that big keep their
+        // size. Rounded down, so the art always fills the artboard (no empty
+        // sliver at an edge); +0.01 guards against 1079.9999.
+        // The whole page is placed at this scale, so it must fit on the canvas:
+        // very flat frames (e.g. web banners) get a shorter short edge instead
+        var k = SHORT_EDGE / Math.min(w, h);
+        var kMax = (CANVAS - 1) / Math.max(cell.w, cell.h), capped = false; // -1: float margin
+        if (k > kMax) { k = kMax; capped = true; }
+        if (k < 1) k = 1;
+        cell.S = k;
+        cell.abW = Math.floor(w * k + 0.01);
+        cell.abH = Math.floor(h * k + 0.01);
+        cell.summary = "page " + cell.number + ": " + count + " x " + fmt(w) + " x " + fmt(h) +
+            " pt -> artboards of " + cell.abW + " x " + cell.abH +
+            (capped ? " (short edge below " + SHORT_EDGE + ": the page scaled to " + SHORT_EDGE +
+                " would not fit on Illustrator's canvas)" : "");
+    }
+
+    // True when a frame candidate of list a overlaps one of list b by more than
+    // 5% of the smaller one (a candidate never clashes with itself)
+    function clashes(a, b) {
+        for (var p = 0; p < a.length; p++) {
+            for (var q = 0; q < b.length; q++) {
+                if (a[p] === b[q]) continue;
+                var small = Math.min(a[p].w * a[p].h, b[q].w * b[q].h);
+                if (overlap(box(a[p]), box(b[q])) > 0.05 * small) return true;
+            }
+        }
+        return false;
+    }
+
+    function clashesKept(a, kept) {
+        for (var p = 0; p < kept.length; p++) if (clashes(a, kept[p])) return true;
+        return false;
     }
 
     function membersOn(cl, n) {
@@ -673,6 +734,28 @@
             bestText = s; bestDist = dist;
         }
         return bestText.replace(/[\\\/:*?"<>|]/g, "-").substr(0, 40);
+    }
+
+    // Row layout of the cells in list (indexes into pages), at most cap a row,
+    // rows no wider than the canvas. { w, h, pos: [[x, y down] per cell] } or
+    // null when it does not fit.
+    function shelf(list, cap) {
+        var x = 0, y = 0, rowH = 0, count = 0, w = 0, pos = [], n, cw, ch;
+        for (n = 0; n < list.length; n++) {
+            cw = pages[list[n]].w * pages[list[n]].S;
+            ch = pages[list[n]].h * pages[list[n]].S;
+            if (count && (count === cap || x + PAGE_GAP + cw > CANVAS)) {
+                y += rowH + PAGE_GAP; x = 0; rowH = 0; count = 0;
+            }
+            if (count) x += PAGE_GAP;
+            pos.push([x, y]);
+            x += cw;
+            w = Math.max(w, x);
+            rowH = Math.max(rowH, ch);
+            count++;
+        }
+        var h = y + rowH;
+        return (w <= CANVAS && h <= CANVAS) ? { w: w, h: h, pos: pos } : null;
     }
 
     function framesOnPage(n) {
