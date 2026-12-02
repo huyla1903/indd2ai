@@ -6,6 +6,7 @@
 *.psd
 *_pages/
 *_frames/
+temp/
 
 # BridgeTalk temp files, if a run leaves them next to the script
 *.manifest.txt
