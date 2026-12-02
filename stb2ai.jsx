@@ -1,9 +1,9 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.6.0
+@version      0.6.1
 @author       La Gia Huy
 @since        2026-11-05
-@updated      2026-11-26
+@updated      2026-12-02
 @engine       ExtendScript (ECMA-262 3rd ed)
 @target       Illustrator (+ InDesign via BridgeTalk for .indd input)
 @about        Splits a storyboard into one full-size canvas per frame for motion
@@ -56,6 +56,10 @@
                      longer stop the script ("do not fit on Illustrator's
                      canvas"): the scale is capped so the page fits, and the
                      summary says the short edge came out below 1080.
+              0.6.1  A linked file Illustrator cannot place no longer stops the
+                     script ("Unable to set placed item's file"): it is read once
+                     (downloads a OneDrive online-only file) and placed again;
+                     if it still fails it is left out and listed at the end.
 */
 #target illustrator
 
@@ -420,6 +424,7 @@
     var outLayers;
     var step = "setup";
     var missing = [];
+    var unplaced = [];  // linked files that exist but Illustrator could not place
     var linkCount = 0;
     var frames = [];
     var noFramePages = [];
@@ -529,7 +534,9 @@
                 "look wrong (e.g. a logo on a white box):\n" + previewLinks.join("\n") +
                 "\nPut these files (or the package's Links folder) next to the .indd and run again." : "") +
             (noFramePages.length ? "\n\nNo frames on page(s): " + noFramePages.join(", ") : "") +
-            (missing.length ? "\n\nLinked files not found (left out):\n" + missing.join("\n") : ""));
+            (missing.length ? "\n\nLinked files not found (left out):\n" + missing.join("\n") : "") +
+            (unplaced.length ? "\n\nLinked files Illustrator could not open (left out). If OneDrive is still " +
+                "syncing them, wait until it is done and run again:\n" + unplaced.join("\n") : ""));
     } catch (err) {
         alert("Failed at " + step + ":\n" + err + (err.line ? "\nLine: " + err.line : ""));
     } finally {
@@ -846,7 +853,7 @@
 
     // An InDesign linked file, placed as a link in a clip group, scaled by S
     function placeLink(dstLayer, seg, page, pf, li) {
-        var fb = seg.frame, ib = seg.image, x = page.px, y = page.py;
+        var fb = seg.frame, ib = seg.image, x = page.px, y = page.py, placed = false;
         var fr = owner({ visibleBounds: [x + fb[1] * S, y - fb[0] * S, x + fb[3] * S, y - fb[2] * S], typename: "Link" }, pf);
         if (!fr) return;
         var f = new File(seg.file);
@@ -859,7 +866,15 @@
         var boxes = { content: PDFBoxType.PDFBOUNDINGBOX, art: PDFBoxType.PDFARTBOX, crop: PDFBoxType.PDFCROPBOX,
             trim: PDFBoxType.PDFTRIMBOX, bleed: PDFBoxType.PDFBLEEDBOX, media: PDFBoxType.PDFMEDIABOX };
         if (seg.crop && boxes[seg.crop]) pdfOpts.pDFCropToBox = boxes[seg.crop];
-        try { p.file = f; } finally { pdfOpts.pDFCropToBox = PDFBoxType.PDFCROPBOX; }
+        // A OneDrive online-only file "exists" but Illustrator cannot open it
+        // until it is downloaded: reading it downloads it, then try again
+        try { p.file = f; placed = true; } catch (e1) {}
+        if (!placed) {
+            readThrough(f);
+            try { p.file = f; placed = true; } catch (e2) {}
+        }
+        pdfOpts.pDFCropToBox = PDFBoxType.PDFCROPBOX;
+        if (!placed) { g.remove(); unplaced.push(seg.file); return; }
         p.width = (ib[3] - ib[1]) * S;
         p.height = (ib[2] - ib[0]) * S;
         p.position = [x + ib[1] * S, y - ib[0] * S];
@@ -919,6 +934,17 @@
     }
 
     // ---------- helpers ----------
+
+    // Read a whole file (forces OneDrive to download an online-only file)
+    function readThrough(f) {
+        try {
+            f.encoding = "BINARY";
+            if (f.open("r")) {
+                while (!f.eof) f.read(1048576);
+                f.close();
+            }
+        } catch (e) { try { f.close(); } catch (e2) {} }
+    }
 
     function isClipPath(p) {
         try {
