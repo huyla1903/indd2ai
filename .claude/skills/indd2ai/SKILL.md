@@ -100,8 +100,13 @@ to the user's files.
   means missing. The previews have no transparency, so a negative logo comes out as a white box
   (2026-11-05, the sample `.indd` links to `/Volumes/<share>/...` on a Mac server). InDesign
   itself finds links placed next to the `.indd` or in its `Links` folder when it opens the file
-  (they become `LINK_OUT_OF_DATE`, which the scripts accept), so relinking by script adds nothing.
-  Ask for the package's Links folder. Both scripts list missing links in its summary.
+  (they become `LINK_OUT_OF_DATE`, which the scripts accept), but nothing else: not a folder named
+  `link`, not the same logo delivered with another extension. Missing links never reach the
+  link path, and a missing placed .ai comes out as loose clip groups (2026-12-02, case-film
+  storyboard: `temp/link/`, and a logo `.svg` delivered as `.ai`). stb2ai 0.8+
+  indexes the `.indd`'s folder (3 levels deep) and `link.relink()`s by name, then by base name
+  with a preferred extension; relinking keeps the frame and image bounds. indd2ai does not do
+  this yet. Both scripts list links that are still missing in their summary.
 - **A link frame can need InDesign-only settings** (found 2026-11-05, test sample):
   - Placed .ai/.pdf files have a crop (`graphic.pdfAttributes.pdfCrop`, usually
     `CROP_CONTENT_VISIBLE_LAYERS`). Illustrator places them by its own `pDFCropToBox`

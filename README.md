@@ -73,7 +73,7 @@ Raster images keep the resolution they have in the source. A PDF export often ha
 
 ### Linked files (both scripts, `.indd` input)
 
-The linked files must be reachable: at their original path, next to the `.indd`, or in a `Links` folder next to it (as in an InDesign package). InDesign exports a missing link as its low-res preview, so a logo can come out as a white box. Both scripts list any missing links at the end.
+The linked files must be reachable: at their original path, next to the `.indd`, or in a `Links` folder next to it (as in an InDesign package). InDesign exports a missing link as its low-res preview, so a logo can come out as a white box. Both scripts list any missing links at the end. stb2ai (0.8+) also looks in any folder under the `.indd` (up to 3 levels, e.g. `link/`), by file name or by the same name with another extension (a logo linked as `.svg` but delivered as `.ai`), relinks what it finds and lists those files at the end so you can check them.
 
 ### Versions
 
@@ -104,7 +104,8 @@ Both scripts are pre-release, so versions are 0.x.y. The current version is in t
 | 0.4 | *(git history: `archived/stb2ai_v0.4.0.jsx`)* | Renamed to stb2ai; save one .ai with all frames and/or one .ai per frame. |
 | 0.5 | *(git history: `stb2ai.jsx` before 0.6)* | Frames found per page (pages with a different frame size are no longer dropped); short edge always exactly 1080, long edge may pass 1920. |
 | 0.6 | *(git history: `stb2ai.jsx` before 0.7)* | Every repeated frame size on a page is kept, each at its own scale (e.g. banners and squares); overlapping photo masks are no longer taken for frames; very flat frames (web banners) no longer fail with "do not fit on Illustrator's canvas" (scale capped, short edge below 1080). |
-| 0.7 | `stb2ai.jsx` | A linked file Illustrator cannot place (e.g. a OneDrive online-only file still syncing) no longer stops the script: it is downloaded and placed again, or left out and listed at the end. **Current.** |
+| 0.7 | *(git history: `stb2ai.jsx` before 0.8)* | A linked file Illustrator cannot place (e.g. a OneDrive online-only file still syncing) no longer stops the script: it is downloaded and placed again, or left out and listed at the end. |
+| 0.8 | `stb2ai.jsx` | Missing InDesign links are looked up in the `.indd`'s folder and its subfolders (any folder name, by file name or the same name with another extension, e.g. `.svg` -> `.ai`) and relinked, so logos are kept as links instead of loose clip groups. **Current.** |
 
 See [CLAUDE.md](CLAUDE.md) for implementation notes and coding rules.
 

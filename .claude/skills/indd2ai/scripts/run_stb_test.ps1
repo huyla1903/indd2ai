@@ -38,7 +38,7 @@ $log = "$od/harness_log.txt"
 Remove-Item $log -ErrorAction SilentlyContinue
 Get-ChildItem "$od/frame*.png" -ErrorAction SilentlyContinue | Remove-Item
 
-$h = Get-Content -Raw -Encoding UTF8 $Script
+$h = (Get-Content -Raw -Encoding UTF8 $Script).Replace("`r`n", "`n")   # git checks out CRLF
 $h = $h.Replace('File.openDialog("Select a storyboard (PDF or InDesign file)", "Storyboard:*.pdf;*.indd;*.indt")', "new File(`"$in`")")
 $h = $h.Replace('var choice = askOptions(src);', "var choice = { pages: $Pages, combined: $Combined, separate: $Separate };")
 $h = $h.Replace('var baseName = src.fsName.replace(/\.[^.\\\/]+$/, "");', "var baseName = `"$od/$base`";")

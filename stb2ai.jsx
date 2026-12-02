@@ -1,6 +1,6 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.7.0
+@version      0.8.0
 @author       La Gia Huy
 @since        2026-11-05
 @updated      2026-12-02
@@ -21,8 +21,11 @@
                 <name>_frames/     one .ai per frame, named after its timing
               .indd input keeps the InDesign layers and linked files (same
               export as indd2ai). Keep the linked files next to the .indd
-              or in its Links folder: missing links are exported as InDesign's
-              low-res previews and listed at the end.
+              or in a folder under it (up to 3 levels deep, any folder name):
+              missing links are looked up there by name (or by the same name
+              with another extension, e.g. .svg -> .ai) and relinked. Links
+              still missing are exported as InDesign's low-res previews and
+              listed at the end.
 @changelog    Pre-release: versions are 0.N (0.1-0.3 were numbered 1.0.0-3.0.0).
               0.1.0  First version.
               0.2.0  Missing InDesign links are listed at the end: InDesign
@@ -60,6 +63,11 @@
                      script ("Unable to set placed item's file"): it is read once
                      (downloads a OneDrive online-only file) and placed again;
                      if it still fails it is left out and listed at the end.
+              0.8.0  Missing InDesign links are looked for in the .indd's folder
+                     and its subfolders (InDesign only checks "Links"), by name,
+                     then by the same name with another extension, and relinked
+                     (logos in a "link" folder, or linked as .svg but delivered
+                     as .ai, came out as loose clip groups). Listed at the end.
 */
 #target illustrator
 
@@ -101,6 +109,7 @@
     var done = new File(tmpBase + ".done");
     var layerInfo, pages;
     var previewLinks = [];  // InDesign links still missing (exported as low-res previews)
+    var relinked = [];      // missing InDesign links found near the .indd ("name  ->  path")
 
     // ---------- Step 1 (.indd only): InDesign export, same as indd2ai ----------
     // Each page/layer is split into z-order segments: runs of ordinary items
@@ -125,18 +134,69 @@
             vp.rulerOrigin = RulerOrigin.SPREAD_ORIGIN;
             doc.zeroPoint = [0, 0];
 
-            var manifest = { layers: [], pages: [], missingLinks: [] };
+            var manifest = { layers: [], pages: [], missingLinks: [], relinked: [] };
 
-            // Links InDesign cannot find (e.g. a Mac server path; InDesign itself
-            // already looks next to the document and in its Links folder) are
-            // exported as their low-res previews - report them.
-            var lks = doc.links.length ? doc.links.everyItem().getElements() : [], seenName = {};
+            // Links InDesign cannot find (e.g. a Mac server path) are exported as
+            // their low-res previews: a placed .ai comes out as loose clip groups.
+            // InDesign itself only looks next to the document and in its "Links"
+            // folder, so look in the document's folder and its subfolders too
+            // (e.g. "link"), by name, then by the same name with another
+            // extension (an .svg logo delivered as .ai). Relink what is found,
+            // report the rest.
+
+            // Files under dir (depth levels of subfolders), by lowercase name and
+            // by lowercase name without extension. Files before subfolders, so
+            // the nearest match wins.
+            function fileIndex(dir, depth, idx) {
+                var list = dir.getFiles(), subs = [], a, nm, dot, base;
+                for (a = 0; a < list.length && idx.count < 20000; a++) {
+                    nm = decodeURI(list[a].name).toLowerCase();
+                    if (nm.charAt(0) === ".") continue;
+                    if (list[a] instanceof Folder) { subs.push(list[a]); continue; }
+                    idx.count++;
+                    if (!idx.byName[nm]) idx.byName[nm] = list[a];
+                    dot = nm.lastIndexOf(".");
+                    base = dot > 0 ? nm.substr(0, dot) : nm;
+                    if (!idx.byBase[base]) idx.byBase[base] = [];
+                    idx.byBase[base].push(list[a]);
+                }
+                if (depth > 0) for (a = 0; a < subs.length; a++) fileIndex(subs[a], depth - 1, idx);
+            }
+
+            function findLink(idx, name) {
+                var nm = name.toLowerCase(), dot = nm.lastIndexOf("."), a, b, list, ext;
+                var pref = ["ai", "pdf", "eps", "svg", "psd", "tif", "tiff", "png", "jpg", "jpeg"];
+                if (idx.byName[nm]) return idx.byName[nm];
+                list = idx.byBase[dot > 0 ? nm.substr(0, dot) : nm];
+                if (!list) return null;
+                for (a = 0; a < pref.length; a++) {
+                    for (b = 0; b < list.length; b++) {
+                        ext = decodeURI(list[b].name).toLowerCase();
+                        if (ext.substr(ext.lastIndexOf(".") + 1) === pref[a]) return list[b];
+                    }
+                }
+                return null;
+            }
+
+            var lks = doc.links.length ? doc.links.everyItem().getElements() : [], seenName = {}, seenRel = {};
+            var index = null, hit, lname;
             for (var k = 0; k < lks.length; k++) {
                 try {
-                    if (lks[k].status === LinkStatus.LINK_MISSING && !seenName[lks[k].name]) {
-                        seenName[lks[k].name] = true;
-                        manifest.missingLinks.push(lks[k].name);
+                    if (lks[k].status !== LinkStatus.LINK_MISSING) continue;
+                    lname = lks[k].name;
+                    if (!index) {
+                        index = { byName: {}, byBase: {}, count: 0 };
+                        try { fileIndex(new Folder(doc.filePath), 3, index); } catch (e) {}
                     }
+                    hit = findLink(index, lname);
+                    if (hit) {
+                        try {
+                            lks[k].relink(hit);
+                            if (!seenRel[lname]) { seenRel[lname] = true; manifest.relinked.push(lname + "  ->  " + hit.fsName); }
+                            continue;
+                        } catch (e) {}
+                    }
+                    if (!seenName[lname]) { seenName[lname] = true; manifest.missingLinks.push(lname); }
                 } catch (e) {}
             }
 
@@ -404,6 +464,7 @@
         layerInfo = manifest.layers;
         pages = manifest.pages;
         previewLinks = manifest.missingLinks || [];
+        relinked = manifest.relinked || [];
         for (var q1 = 0; q1 < pages.length; q1++) { pages[q1].w = pages[q1].width; pages[q1].h = pages[q1].height; }
     }
 
@@ -530,6 +591,8 @@
         alert("Found " + frames.length + " frame(s):\n" + sizes.join("\n") +
             "\n\nSaved:\n" + saved.join("\n") +
             (linkCount ? "\n\n" + linkCount + " linked file(s) kept as links." : "") +
+            (relinked.length ? "\n\nMissing links found next to the .indd and used instead - check they are " +
+                "the right files:\n" + relinked.join("\n") : "") +
             (previewLinks.length ? "\n\nLINKS MISSING - InDesign used its low-res previews for these, so they may " +
                 "look wrong (e.g. a logo on a white box):\n" + previewLinks.join("\n") +
                 "\nPut these files (or the package's Links folder) next to the .indd and run again." : "") +
