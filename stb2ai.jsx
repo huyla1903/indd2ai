@@ -1,6 +1,6 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.6.1
+@version      0.7.0
 @author       La Gia Huy
 @since        2026-11-05
 @updated      2026-12-02
@@ -56,7 +56,7 @@
                      longer stop the script ("do not fit on Illustrator's
                      canvas"): the scale is capped so the page fits, and the
                      summary says the short edge came out below 1080.
-              0.6.1  A linked file Illustrator cannot place no longer stops the
+              0.7.0  A linked file Illustrator cannot place no longer stops the
                      script ("Unable to set placed item's file"): it is read once
                      (downloads a OneDrive online-only file) and placed again;
                      if it still fails it is left out and listed at the end.

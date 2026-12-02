@@ -77,7 +77,7 @@ The linked files must be reachable: at their original path, next to the `.indd`,
 
 ### Versions
 
-Both scripts are pre-release, so versions are 0.x.y. The current version is in the script header (`@version`), not the filename; older versions are in [`archived/`](archived/) as `_v0.x.y.jsx`. They were first numbered N.0.0 (`_vN.jsx`); indd2ai 0.1-0.8 exist only in git history, under those old file names.
+Both scripts are pre-release, so versions are 0.x.y. The current version is in the script header (`@version`), not the filename. Older versions exist only in git history (the `archived/` folder was removed on 2026-12-02); they were first numbered N.0.0 (`_vN.jsx`), so older file names differ.
 
 #### indd2ai
 
@@ -91,19 +91,20 @@ Both scripts are pre-release, so versions are 0.x.y. The current version is in t
 | 0.6 | *(git history: `indd2ai_v6.jsx`)* | Correct stacking order (items read front -> back from `allPageItems`); ASCII-safe paths to InDesign. |
 | 0.7 | *(git history: `indd2ai_v7.jsx`)* | Page-size clipping masks that hide nothing are released; masks that crop something are kept. |
 | 0.8 | *(git history: `indd2ai_v8.jsx`)* | Empty layers are removed from the result. |
-| 0.9 | `archived/indd2ai_v0.9.0.jsx` | Linked .ai/.pdf cropped like in InDesign (logo size); images with hidden PSD layers or a clipping path rendered by InDesign; missing links listed. |
+| 0.9 | *(git history: `archived/indd2ai_v0.9.0.jsx`)* | Linked .ai/.pdf cropped like in InDesign (logo size); images with hidden PSD layers or a clipping path rendered by InDesign; missing links listed. |
 | 0.10 | `indd2ai.jsx` | PDF input; save one .ai with all artboards and/or one .ai per page. **Current.** |
 
 #### stb2ai
 
 | Version | File | Change |
 |---|---|---|
-| 0.1 | `archived/stb2ai_v0.1.0.jsx` | First version (named storyboard2ai until 0.3). |
-| 0.2 | `archived/stb2ai_v0.2.0.jsx` | Missing InDesign links are reported; frames are only scaled up, never down. |
-| 0.3 | `archived/stb2ai_v0.3.0.jsx` | Linked .ai/.pdf cropped like in InDesign (logo size); images with hidden PSD layers or a clipping path rendered by InDesign; no image downsampling. |
-| 0.4 | `archived/stb2ai_v0.4.0.jsx` | Renamed to stb2ai; save one .ai with all frames and/or one .ai per frame. |
-| 0.5 | `archived/stb2ai_v0.5.0.jsx` | Frames found per page (pages with a different frame size are no longer dropped); short edge always exactly 1080, long edge may pass 1920. |
-| 0.6 | `stb2ai.jsx` | Every repeated frame size on a page is kept, each at its own scale (e.g. banners and squares); overlapping photo masks are no longer taken for frames; very flat frames (web banners) no longer fail with "do not fit on Illustrator's canvas" (scale capped, short edge below 1080). **Current.** |
+| 0.1 | *(git history: `archived/stb2ai_v0.1.0.jsx`)* | First version (named storyboard2ai until 0.3). |
+| 0.2 | *(git history: `archived/stb2ai_v0.2.0.jsx`)* | Missing InDesign links are reported; frames are only scaled up, never down. |
+| 0.3 | *(git history: `archived/stb2ai_v0.3.0.jsx`)* | Linked .ai/.pdf cropped like in InDesign (logo size); images with hidden PSD layers or a clipping path rendered by InDesign; no image downsampling. |
+| 0.4 | *(git history: `archived/stb2ai_v0.4.0.jsx`)* | Renamed to stb2ai; save one .ai with all frames and/or one .ai per frame. |
+| 0.5 | *(git history: `stb2ai.jsx` before 0.6)* | Frames found per page (pages with a different frame size are no longer dropped); short edge always exactly 1080, long edge may pass 1920. |
+| 0.6 | *(git history: `stb2ai.jsx` before 0.7)* | Every repeated frame size on a page is kept, each at its own scale (e.g. banners and squares); overlapping photo masks are no longer taken for frames; very flat frames (web banners) no longer fail with "do not fit on Illustrator's canvas" (scale capped, short edge below 1080). |
+| 0.7 | `stb2ai.jsx` | A linked file Illustrator cannot place (e.g. a OneDrive online-only file still syncing) no longer stops the script: it is downloaded and placed again, or left out and listed at the end. **Current.** |
 
 See [CLAUDE.md](CLAUDE.md) for implementation notes and coding rules.
 
@@ -120,7 +121,7 @@ cd indd2ai
 
 There is no build step. Edit the `.jsx` file and run it in Illustrator with **File > Scripts > Other Script...**. Keep to ES3 ExtendScript (no `let`/`const`, arrow functions, template literals or ES5 array methods), and keep `inDesignPart()` self-contained with no backslashes in string literals, because it is sent to InDesign through BridgeTalk. `stb2ai` has a copy of indd2ai's `inDesignPart()`, so a fix in one may be needed in the other.
 
-When behavior changes, first copy the current file to `archived/` as `indd2ai_v0.x.y.jsx` / `stb2ai_v0.x.y.jsx` (its old version), then edit `indd2ai.jsx` / `stb2ai.jsx` in place, update the header (`@version`, `@updated`, `@changelog`) and the version tables above.
+When behavior changes, edit `indd2ai.jsx` / `stb2ai.jsx` in place (no archive copy; git history keeps old versions), update the header (`@version`, `@updated`, `@changelog`) and the version tables above.
 
 ### Test your changes
 

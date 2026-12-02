@@ -134,9 +134,6 @@ or nothing at all. Then check these likely causes:
 ## Releasing a change
 
 Follow CLAUDE.md:
-- copy the current file to `archived/indd2ai_v0.x.y.jsx` (its old version), then
-  edit `indd2ai.jsx` in place
+- edit `indd2ai.jsx` in place (no archive copy; git history keeps old versions)
 - bump `@version` and `@updated`, and add a `@changelog` line
 - update the README versions table
-
-`git` is not on PATH in this shell, so the copy is a plain file copy.
