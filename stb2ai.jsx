@@ -1,9 +1,9 @@
 /*
 @title        Storyboard frames to Illustrator
-@version      0.8.0
+@version      0.9.0
 @author       La Gia Huy
 @since        2026-11-05
-@updated      2026-12-02
+@updated      2026-12-17
 @engine       ExtendScript (ECMA-262 3rd ed)
 @target       Illustrator (+ InDesign via BridgeTalk for .indd input)
 @about        Splits a storyboard into one full-size canvas per frame for motion
@@ -68,6 +68,15 @@
                      then by the same name with another extension, and relinked
                      (logos in a "link" folder, or linked as .svg but delivered
                      as .ai, came out as loose clip groups). Listed at the end.
+              0.9.0  Clip groups are measured by their mask, not by the art it
+                     hides: a photo masked into one frame was taken for art
+                     spread over several frames, its mask removed and the photo
+                     shown whole (logo-shaped photo masks were lost). A clip
+                     group whose mask is a compound path no longer stops the
+                     script ("The top item in the group must be a path item to
+                     create a mask"). A caption under a frame is no longer
+                     taken as the timing label of the frame below it (frame 12
+                     was named "12 of the Carlsberg brand guide.").
 */
 #target illustrator
 
@@ -695,7 +704,7 @@
         }
         ms.sort(function (a, b) { return a.row - b.row || a.x - b.x; });
         for (n = 0; n < ms.length; n++) {
-            var label = findLabel(ms[n]), pg = cells[ms[n].cell];
+            var label = findLabel(ms[n], ms), pg = cells[ms[n].cell];
             frames.push({ page: ms[n].cell, x: ms[n].x, y: ms[n].y, w: ms[n].w, h: ms[n].h,
                 abW: pg.abW, abH: pg.abH, name: pad2(n + 1) + (label ? " " + label : "") });
         }
@@ -792,18 +801,62 @@
         }
     }
 
-    // The text just above a frame's top-left corner, e.g. "0-3 sec"
-    function findLabel(fr) {
-        var ts = pages[fr.page].texts, bestText = "", bestDist = LABEL_DIST + 1, n;
+    // The text just above a frame's top-left corner, e.g. "0-3 sec". Text that
+    // starts right under another frame is that frame's caption, not a label
+    // (in a grid, the caption under the top row sits just above the next row).
+    // all = every frame found (page indexes, page coordinates).
+    function findLabel(fr, all) {
+        var ts = textBlocks(pages[fr.page].texts, fr.page, all), bestText = "", bestDist = LABEL_DIST + 1, n, m, o, below, caption;
         for (n = 0; n < ts.length; n++) {
             var t = ts[n], dist = fr.y - t.bottom; // gap between text bottom and frame top
             if (dist < -EDGE_TOL || dist > bestDist) continue;
             if (t.x < fr.x - 10 || t.x > fr.x + fr.w / 2 || t.w > fr.w) continue;
+            caption = false;
+            for (m = 0; m < all.length && !caption; m++) {
+                o = all[m];
+                if (o === fr || o.page !== fr.page || o.x >= t.x + t.w || o.x + o.w <= t.x) continue;
+                // gap between the other frame's bottom and the text top (a caption's
+                // box may start a little inside the frame)
+                below = t.y - (o.y + o.h);
+                if (t.y > o.y + o.h / 2 && below < dist) caption = true;
+            }
+            if (caption) continue;
             var s = t.text.split(/[\r\n]/)[0].replace(/\s+/g, " ").replace(/^ | $/g, "");
             if (!s) continue;
             bestText = s; bestDist = dist;
         }
         return bestText.replace(/[\\\/:*?"<>|]/g, "-").substr(0, 40);
+    }
+
+    // Join the texts outside the frames on page pg that are stacked line under
+    // line (a PDF has one text per line) into blocks { x, y, w, bottom, text };
+    // text is the top line's. Text inside a frame is artwork, not a label.
+    function textBlocks(ts, pg, all) {
+        var lines = [], bs = [], n, m, t, b, r, cy, inside;
+        for (n = 0; n < ts.length; n++) {
+            t = ts[n];
+            if (!/\S/.test(t.text)) continue;
+            cy = (t.y + t.bottom) / 2;
+            inside = false;
+            for (m = 0; m < all.length && !inside; m++) {
+                b = all[m];
+                inside = b.page === pg && t.x < b.x + b.w && t.x + t.w > b.x && cy > b.y && cy < b.y + b.h;
+            }
+            if (!inside) lines.push(t);
+        }
+        lines.sort(function (a, c) { return a.y - c.y || a.x - c.x; });
+        for (n = 0; n < lines.length; n++) {
+            t = lines[n];
+            for (m = bs.length - 1; m >= 0; m--) {
+                b = bs[m];
+                if (t.x < b.x + b.w && t.x + t.w > b.x && t.y - b.bottom >= -EDGE_TOL &&
+                    t.y - b.bottom <= (t.bottom - t.y) / 2) break;
+            }
+            if (m < 0) { bs.push({ x: t.x, y: t.y, w: t.w, bottom: t.bottom, text: t.text }); continue; }
+            r = Math.max(b.x + b.w, t.x + t.w);
+            b.x = Math.min(b.x, t.x); b.w = r - b.x; b.bottom = Math.max(b.bottom, t.bottom);
+        }
+        return bs;
     }
 
     // Row layout of the cells in list (indexes into pages), at most cap a row,
@@ -880,10 +933,19 @@
 
     // Which frame an item belongs to: the frame that holds it entirely, else
     // "open" for a group spread over several frames, else the frame holding at
-    // least half of it. null = none (deleted).
+    // least half of it. null = none (deleted). A clip group is measured by its
+    // mask: Illustrator's bounds include the art the mask hides.
     function owner(it, pf) {
         var b, n, fr, best = null, bestArea = 0, spans = 0, a, area, tol = EDGE_TOL * S;
         try { b = it.visibleBounds; } catch (e) { return null; }
+        if (it.typename === "GroupItem" && it.clipped) {
+            for (n = 0; n < it.pageItems.length; n++) {
+                if (isClipPath(it.pageItems[n])) {
+                    try { b = it.pageItems[n].geometricBounds; } catch (e2) {}
+                    break;
+                }
+            }
+        }
         for (n = 0; n < pf.length; n++) {
             fr = pf[n].d;
             if (b[0] >= fr[0] - tol && b[2] <= fr[2] + tol && b[1] <= fr[1] + tol && b[3] >= fr[3] - tol) return pf[n];
@@ -909,8 +971,10 @@
     function unclip(g) {
         var k, cp = null;
         for (k = 0; k < g.pageItems.length; k++) if (isClipPath(g.pageItems[k])) { cp = g.pageItems[k]; break; }
-        // Only the mask left: Illustrator will not unclip it, so just drop the mask
-        if (g.pageItems.length > 1) g.clipped = false;
+        // Illustrator will not unclip a group holding only the mask, or one whose
+        // mask is a compound path; removing the mask is enough (nothing is clipped
+        // any more, even though the group still reads as clipped)
+        if (g.pageItems.length > 1) { try { g.clipped = false; } catch (e) {} }
         if (cp) cp.remove();
     }
 
